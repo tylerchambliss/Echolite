@@ -16,6 +16,7 @@ on:
         options:
           - all
           - macos
+          - macos-arm64
           - windows
           - linux
 
@@ -37,7 +38,10 @@ jobs:
 
           case "${{ inputs.platforms }}" in
             macos)
-              MATRIX='{"include":[{"os":"macos-15-intel","arch":"x86_64","qt_host":"mac"},{"os":"macos-latest","arch":"arm64","qt_host":"mac"}]}'
+              MATRIX='{"include":[{"os":"macos-15-intel","arch":"x86_64","qt_host":"mac"},{"os":"macos-15","arch":"arm64","qt_host":"mac"}]}'
+              ;;
+            macos-arm64)
+              MATRIX='{"include":[{"os":"macos-15","arch":"arm64","qt_host":"mac"}]}'
               ;;
             windows)
               MATRIX='{"include":[{"os":"windows-latest","arch":"x64","qt_host":"windows"},{"os":"windows-11-arm","arch":"arm64","qt_host":"windows_arm64","qt_arch":"win64_msvc2022_arm64","qt_version":"6.10.3"}]}'
@@ -46,7 +50,7 @@ jobs:
               MATRIX='{"include":[{"os":"ubuntu-24.04","arch":"x86_64","qt_host":"linux"},{"os":"ubuntu-24.04-arm","arch":"aarch64","qt_host":"linux_arm64"}]}'
               ;;
             *)
-              MATRIX='{"include":[{"os":"ubuntu-24.04","arch":"x86_64","qt_host":"linux"},{"os":"ubuntu-24.04-arm","arch":"aarch64","qt_host":"linux_arm64"},{"os":"windows-latest","arch":"x64","qt_host":"windows"},{"os":"windows-11-arm","arch":"arm64","qt_host":"windows_arm64","qt_arch":"win64_msvc2022_arm64","qt_version":"6.10.3"},{"os":"macos-15-intel","arch":"x86_64","qt_host":"mac"},{"os":"macos-latest","arch":"arm64","qt_host":"mac"}]}'
+              MATRIX='{"include":[{"os":"ubuntu-24.04","arch":"x86_64","qt_host":"linux"},{"os":"ubuntu-24.04-arm","arch":"aarch64","qt_host":"linux_arm64"},{"os":"windows-latest","arch":"x64","qt_host":"windows"},{"os":"windows-11-arm","arch":"arm64","qt_host":"windows_arm64","qt_arch":"win64_msvc2022_arm64","qt_version":"6.10.3"},{"os":"macos-15-intel","arch":"x86_64","qt_host":"mac"},{"os":"macos-15","arch":"arm64","qt_host":"mac"}]}'
               ;;
           esac
           echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
