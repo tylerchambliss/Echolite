@@ -123,24 +123,17 @@ bool FileUtils::CheckDirectoryAccess(const std::filesystem::path& directory, std
     auto formatPermissionError = [&](const std::string& detail) -> std::string {
         std::string dirDisplay = PathToUtf8(directory);
 #ifdef __APPLE__
-        std::string msg = "Echolite does not have permission to access "" + dirDisplay + "".";
+        std::string msg = "Echolite does not have permission to access \"" + dirDisplay + "\".";
         if (!detail.empty())
             msg += " (" + detail + ")";
-        msg += "
-
-To fix this on macOS:
-";
-        msg += "1. Open System Settings > Privacy & Security > Files & Folders.
-";
-        msg += "2. Find Echolite and enable access for this folder (such as Desktop, Documents, Downloads, or Removable Volumes).
-";
-        msg += "3. If Echolite is not listed or access is still blocked, go to Privacy & Security > Full Disk Access, click "+", add Echolite from Applications, and restart Echolite.
-
-";
+        msg += "\n\nTo fix this on macOS:\n";
+        msg += "1. Open System Settings > Privacy & Security > Files & Folders.\n";
+        msg += "2. Find Echolite and enable access for this folder (such as Desktop, Documents, Downloads, or Removable Volumes).\n";
+        msg += "3. If Echolite is not listed or access is still blocked, go to Privacy & Security > Full Disk Access, click \"+\", add Echolite from Applications, and restart Echolite.\n\n";
         msg += "Alternatively, choose a different folder such as your Music folder (~/Music).";
         return msg;
 #else
-        std::string msg = "Echolite does not have permission to write to "" + dirDisplay + "".";
+        std::string msg = "Echolite does not have permission to write to \"" + dirDisplay + "\".";
         if (!detail.empty())
             msg += " (" + detail + ")";
         msg += " Please choose a different save folder or check folder permissions.";
