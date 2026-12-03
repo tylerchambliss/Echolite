@@ -38,10 +38,10 @@ jobs:
 
           case "${{ inputs.platforms }}" in
             macos)
-              MATRIX='{"include":[{"os":"macos-15-intel","arch":"x86_64","qt_host":"mac"},{"os":"macos-15","arch":"arm64","qt_host":"mac"}]}'
+              MATRIX='{"include":[{"os":"macos-15-intel","arch":"x86_64","qt_host":"mac"},{"os":"macos-15-intel","arch":"arm64","qt_host":"mac","cross_arm64":true}]}'
               ;;
             macos-arm64)
-              MATRIX='{"include":[{"os":"macos-15","arch":"arm64","qt_host":"mac"}]}'
+              MATRIX='{"include":[{"os":"macos-15-intel","arch":"arm64","qt_host":"mac","cross_arm64":true}]}'
               ;;
             windows)
               MATRIX='{"include":[{"os":"windows-latest","arch":"x64","qt_host":"windows"},{"os":"windows-11-arm","arch":"arm64","qt_host":"windows_arm64","qt_arch":"win64_msvc2022_arm64","qt_version":"6.10.3"}]}'
@@ -50,7 +50,7 @@ jobs:
               MATRIX='{"include":[{"os":"ubuntu-24.04","arch":"x86_64","qt_host":"linux"},{"os":"ubuntu-24.04-arm","arch":"aarch64","qt_host":"linux_arm64"}]}'
               ;;
             *)
-              MATRIX='{"include":[{"os":"ubuntu-24.04","arch":"x86_64","qt_host":"linux"},{"os":"ubuntu-24.04-arm","arch":"aarch64","qt_host":"linux_arm64"},{"os":"windows-latest","arch":"x64","qt_host":"windows"},{"os":"windows-11-arm","arch":"arm64","qt_host":"windows_arm64","qt_arch":"win64_msvc2022_arm64","qt_version":"6.10.3"},{"os":"macos-15-intel","arch":"x86_64","qt_host":"mac"},{"os":"macos-15","arch":"arm64","qt_host":"mac"}]}'
+              MATRIX='{"include":[{"os":"ubuntu-24.04","arch":"x86_64","qt_host":"linux"},{"os":"ubuntu-24.04-arm","arch":"aarch64","qt_host":"linux_arm64"},{"os":"windows-latest","arch":"x64","qt_host":"windows"},{"os":"windows-11-arm","arch":"arm64","qt_host":"windows_arm64","qt_arch":"win64_msvc2022_arm64","qt_version":"6.10.3"},{"os":"macos-15-intel","arch":"x86_64","qt_host":"mac"},{"os":"macos-15-intel","arch":"arm64","qt_host":"mac","cross_arm64":true}]}'
               ;;
           esac
           echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
@@ -74,7 +74,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJson(needs.update_release.outputs.matrix) }}
     
-    name: Building on ${{matrix.os}}
+    name: Building on ${{matrix.os}} (${{matrix.arch}})
     runs-on: ${{matrix.os}}
 
     steps:
@@ -91,7 +91,7 @@ jobs:
           sudo apt-get install -y libcurl4-openssl-dev libevent-2.1-7t64 libminizip1t64
       
       - name: Install Curl (MacOS)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.cross_arm64 != true
         run: brew install curl
 
       - name: Install Curl (Windows)
@@ -139,9 +139,19 @@ jobs:
       # Configure & Build
       - name: Configure (Linux, MacOS)
         if: runner.os != 'Windows'
-        run: >
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-          -DINCLUDE_DEPS=ON
+        run: |
+          EXTRA_ARGS=()
+          if [ "${{ matrix.cross_arm64 }}" = "true" ]; then
+            SDK_PATH="$(xcrun --show-sdk-path)"
+            EXTRA_ARGS+=(
+              -DCMAKE_OSX_ARCHITECTURES=arm64
+              -DCMAKE_SYSTEM_PROCESSOR=arm64
+              -DCMAKE_IGNORE_PREFIX_PATH=/usr/local
+              "-DCURL_LIBRARY=${SDK_PATH}/usr/lib/libcurl.tbd"
+              "-DCURL_INCLUDE_DIR=${SDK_PATH}/usr/include"
+            )
+          fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DINCLUDE_DEPS=ON "${EXTRA_ARGS[@]}"
       
       - name: Configure (Windows)
         if: runner.os == 'Windows'
@@ -171,11 +181,37 @@ jobs:
       - name: Download Dependencies (MacOS)
         if: runner.os == 'macOS'
         run: |
-          ./build/out/Release/Echolite.app/Contents/MacOS/Echolite download-deps --bundled
           DEPS="build/out/Release/Echolite.app/Contents/Resources/deps"
-          ls -la "$DEPS"
-          "$DEPS/ffmpeg" -version | head -n 1
-          "$DEPS/yt-dlp" --version
+          if [ "${{ matrix.cross_arm64 }}" = "true" ]; then
+            mkdir -p "$DEPS"
+            TMPDIR="$(mktemp -d)"
+
+            # Native Apple Silicon static FFmpeg
+            curl -fL "https://github.com/Tyrrrz/FFmpegBin/releases/latest/download/ffmpeg-osx-arm64.zip" -o "$TMPDIR/ffmpeg.zip"
+            unzip -o -j "$TMPDIR/ffmpeg.zip" ffmpeg -d "$DEPS"
+            chmod +x "$DEPS/ffmpeg"
+
+            # Universal2 yt-dlp_macos
+            curl -fL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos" -o "$DEPS/yt-dlp"
+            chmod +x "$DEPS/yt-dlp"
+
+            # QuickJS Cosmopolitan APE
+            QJS_VER="$(curl -fsSL https://bellard.org/quickjs/binary_releases/LATEST.json | python3 -c 'import sys,json; print(json.load(sys.stdin)["version"])')"
+            curl -fL "https://bellard.org/quickjs/binary_releases/quickjs-cosmo-${QJS_VER}.zip" -o "$TMPDIR/qjs.zip"
+            unzip -o -j "$TMPDIR/qjs.zip" qjs -d "$DEPS"
+            chmod +x "$DEPS/qjs"
+
+            rm -rf "$TMPDIR"
+            ls -la "$DEPS"
+            lipo -archs "build/out/Release/Echolite.app/Contents/MacOS/Echolite"
+            lipo -archs "$DEPS/ffmpeg"
+            lipo -archs "$DEPS/yt-dlp"
+          else
+            ./build/out/Release/Echolite.app/Contents/MacOS/Echolite download-deps --bundled
+            ls -la "$DEPS"
+            "$DEPS/ffmpeg" -version | head -n 1
+            "$DEPS/yt-dlp" --version
+          fi
 
       # Package (Also debugging for now)
       - name: Package (Linux - AppImage, tar.gz)
@@ -224,8 +260,10 @@ jobs:
 
           codesign --force --sign - "$APP"
           codesign --verify --deep --strict --verbose=2 "$APP"
-          "$APP/Contents/Resources/deps/ffmpeg" -version | head -n 1
-          "$APP/Contents/Resources/deps/yt-dlp" --version
+          if [ "${{ matrix.cross_arm64 }}" != "true" ]; then
+            "$APP/Contents/Resources/deps/ffmpeg" -version | head -n 1
+            "$APP/Contents/Resources/deps/yt-dlp" --version
+          fi
 
       - name: Package (MacOS - dmg)
         if: runner.os == 'macOS'

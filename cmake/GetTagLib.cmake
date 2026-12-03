@@ -4,6 +4,14 @@ set(taglib_INSTALL_DIR "${CMAKE_BINARY_DIR}/taglib-install")
 # Using ExternalProject as FetchContent has too many issues, namely includes do not work properly
 include(ExternalProject)
 
+set(TAGLIB_EXTRA_CMAKE_ARGS "")
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+	list(APPEND TAGLIB_EXTRA_CMAKE_ARGS "-DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}")
+endif()
+if(CMAKE_IGNORE_PREFIX_PATH)
+	list(APPEND TAGLIB_EXTRA_CMAKE_ARGS "-DCMAKE_IGNORE_PREFIX_PATH=${CMAKE_IGNORE_PREFIX_PATH}")
+endif()
+
 ExternalProject_Add(
 	taglib
 	GIT_REPOSITORY https://github.com/taglib/taglib.git
@@ -18,6 +26,7 @@ ExternalProject_Add(
 		-DBUILD_EXAMPLES=OFF
 		-DBUILD_TESTING=OFF
 		-DBUILD_BINDINGS=OFF
+		${TAGLIB_EXTRA_CMAKE_ARGS}
 )
 
 # Setup taglib
