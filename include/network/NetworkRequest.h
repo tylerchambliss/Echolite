@@ -4,6 +4,8 @@
 #include "NetworkResponse.h"
 #include "FileUtils.h"
 
+#include <atomic>
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <memory>
@@ -15,12 +17,18 @@
 class NetworkRequest
 {
     public:
-        ~NetworkRequest();
-        
+        NetworkRequest() = default;
+        ~NetworkRequest() = default;
+
+        static void RequestShutdown();
+        static bool IsShuttingDown();
+        static void CancelActiveRequests();
+        static uint64_t GetCancelGeneration();
+
         void SetHeader(const std::string& header);
         void SetHeader(const std::string& header, const std::string& value);
         void SetCookiePath(const std::string& path);
-        
+
         NetworkResponse Get();
         NetworkResponse Post(const std::string& postData);
         NetworkResponse Post(nlohmann::json postData);
@@ -35,16 +43,19 @@ class NetworkRequest
             CURLcode GlobalInit;
         };
     private:
-        CURL* InitCurl();
+        CURL* InitCurl(struct curl_slist*& outHeaders, uint64_t& cancelGenSnapshot);
         NetworkResponse SendRequest(CURL* curl);
-        void CleanupCurl(CURL* curl);
+        void CleanupCurl(CURL* curl, struct curl_slist* headers);
 
         static size_t CurlWriteFunction(void* data, size_t size, size_t nmemb, void* clientp);
         static size_t CurlWriteFileFunction(void* data, size_t size, size_t nmemb, void* clientp);
+        static int CurlProgressCallback(void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow);
     private:
         static inline const CurlGlobalHandler _globalHandler;
-        
-        struct curl_slist* _headers = NULL;
+        static inline std::atomic<bool> _shuttingDown{false};
+        static inline std::atomic<uint64_t> _cancelGeneration{0};
+
+        std::vector<std::string> _headers;
         std::string _cookiePath;
 };
 

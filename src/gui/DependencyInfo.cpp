@@ -1,4 +1,7 @@
 #include "DependencyInfo.h"
+#include "NetworkRequest.h"
+
+#include <QPointer>
 
 DependencyInfo::DependencyInfo(std::function<bool()> installedFunction, std::function<bool()> installedOnSystemFunction, std::function<std::string()> getVersionFunction, std::function<bool()> updateAvailableFunction, std::function<std::string()> updateFunction, std::function<std::string()> downloadFunction, std::function<QList<GUIReleaseInfo>(int, int)> getReleasesFunction, QObject* parent)
     : QObject(parent), _installedFunction(installedFunction), _installedOnSystemFunction(installedOnSystemFunction), _getVersionFunction(getVersionFunction), _updateAvailableFunction(updateAvailableFunction), _updateFunction(updateFunction), _downloadFunction(downloadFunction), _getReleasesFunction(getReleasesFunction)
@@ -21,51 +24,63 @@ void DependencyInfo::UpdateReleases(const int& resultsPerPage, const int& page, 
     SetFailedToGetReleases(false);
     SetLoadingReleases(true);
 
-    std::thread([this, resultsPerPage, page, useCache]() {
+    QPointer<DependencyInfo> self(this);
+    std::string depName = _name.toStdString();
+    auto getReleasesFn = _getReleasesFunction;
+    std::thread([self, depName, getReleasesFn, resultsPerPage, page, useCache]() {
+        if (!self || NetworkRequest::IsShuttingDown())
+            return;
+
         QList<GUIReleaseInfo> releases;
         try {
-            if (useCache) {
-                releases = LoadReleasesCache();
+            if (useCache && self) {
+                releases = self->LoadReleasesCache();
                 
-                if (releases.size() == 0)
-                    releases = _getReleasesFunction(resultsPerPage, page);
-            } else {
-                releases = _getReleasesFunction(resultsPerPage, page);
+                if (releases.size() == 0 && !NetworkRequest::IsShuttingDown())
+                    releases = getReleasesFn(resultsPerPage, page);
+            } else if (!NetworkRequest::IsShuttingDown()) {
+                releases = getReleasesFn(resultsPerPage, page);
             }
 
-            if (releases.size() != 0)
-                UpdateReleasesCache(releases);
+            if (releases.size() != 0 && self && !NetworkRequest::IsShuttingDown())
+                self->UpdateReleasesCache(releases);
 
             for (GUIReleaseInfo& release : releases) {
                 std::string body = release.Body.toStdString();
 
                 // Size down headers, they get too big in the gui otherwise
-                body = StringUtils::ReplaceAll(release.Body.toStdString(), "# ", "## ");
-                body = StringUtils::ReplaceAll(release.Body.toStdString(), "## ", "### ");
+                body = StringUtils::ReplaceAll(body, "# ", "## ");
+                body = StringUtils::ReplaceAll(body, "## ", "### ");
 
                 // Angle brackets remove all following text, fix those
-                body = StringUtils::ReplaceAll(release.Body.toStdString(), "<", "&lt;");
-                body = StringUtils::ReplaceAll(release.Body.toStdString(), ">", "&gt;");
+                body = StringUtils::ReplaceAll(body, "<", "&lt;");
+                body = StringUtils::ReplaceAll(body, ">", "&gt;");
 
                 release.Body = QString::fromStdString(body);
             }
         } catch (const std::exception& e) {
-            Logger::Error("Exception while fetching releases for " + _name.toStdString() + ": " + std::string(e.what()));
+            Logger::Error("Exception while fetching releases for " + depName + ": " + std::string(e.what()));
             releases.clear();
         } catch (...) {
-            Logger::Error("Unknown exception while fetching releases for " + _name.toStdString());
+            Logger::Error("Unknown exception while fetching releases for " + depName);
             releases.clear();
         }
 
+        if (!self || NetworkRequest::IsShuttingDown())
+            return;
+
         // Call gui stuff on the main thread
-        QMetaObject::invokeMethod(this, [this, releases]() {
-            SetLoadingReleases(false);
+        QMetaObject::invokeMethod(self, [self, releases]() {
+            if (!self)
+                return;
+
+            self->SetLoadingReleases(false);
 
             if (releases.size() == 0) {
-                SetFailedToGetReleases(true);
+                self->SetFailedToGetReleases(true);
             } else {
-                _releases = releases;
-                emit ReleasesChanged();
+                self->_releases = releases;
+                emit self->ReleasesChanged();
             }
         }, Qt::QueuedConnection);
     }).detach();
@@ -175,26 +190,38 @@ void DependencyInfo::CheckForUpdate()
 
     SetCheckingForUpdates(true);
 
-    std::thread([this]() {
+    QPointer<DependencyInfo> self(this);
+    std::string depName = _name.toStdString();
+    auto updateAvailableFn = _updateAvailableFunction;
+    std::thread([self, depName, updateAvailableFn]() {
+        if (!self || NetworkRequest::IsShuttingDown())
+            return;
+
         bool updateAvailable = false;
         try {
-            updateAvailable = _updateAvailableFunction();
+            updateAvailable = updateAvailableFn();
         } catch (const std::exception& e) {
-            Logger::Error("Exception while checking updates for " + _name.toStdString() + ": " + std::string(e.what()));
+            Logger::Error("Exception while checking updates for " + depName + ": " + std::string(e.what()));
         } catch (...) {
-            Logger::Error("Unknown exception while checking updates for " + _name.toStdString());
+            Logger::Error("Unknown exception while checking updates for " + depName);
         }
 
-        // Call gui stuff on the main thread
-        QMetaObject::invokeMethod(this, [this, updateAvailable]() {
-            SetUpdateAvailable(updateAvailable);
-            SetCheckingForUpdates(false);
-            UpdateVersion();
+        if (!self || NetworkRequest::IsShuttingDown())
+            return;
 
-            if (_updateAvailable)
-                UpdateReleases(30, 1, false);
+        // Call gui stuff on the main thread
+        QMetaObject::invokeMethod(self, [self, updateAvailable]() {
+            if (!self)
+                return;
+
+            self->SetUpdateAvailable(updateAvailable);
+            self->SetCheckingForUpdates(false);
+            self->UpdateVersion();
+
+            if (self->_updateAvailable)
+                self->UpdateReleases(30, 1, false);
             else
-                UpdateReleases();
+                self->UpdateReleases();
         }, Qt::QueuedConnection);
     }).detach();
 }   
@@ -207,29 +234,41 @@ void DependencyInfo::DownloadUpdate()
 
     SetUpdating(true);
 
-    std::thread([this]() {
+    QPointer<DependencyInfo> self(this);
+    std::string depName = _name.toStdString();
+    auto updateFn = _updateFunction;
+    std::thread([self, depName, updateFn]() {
+        if (!self || NetworkRequest::IsShuttingDown())
+            return;
+
         std::string updateErrorString;
         try {
-            updateErrorString = _updateFunction();
+            updateErrorString = updateFn();
         } catch (const std::exception& e) {
             updateErrorString = "Unexpected error: " + std::string(e.what());
         } catch (...) {
             updateErrorString = "Unexpected error while updating";
         }
 
+        if (!self || NetworkRequest::IsShuttingDown())
+            return;
+
         // Call gui stuff on the main thread
-        QMetaObject::invokeMethod(this, [this, updateErrorString]() {
-            SetUpdating(false);
+        QMetaObject::invokeMethod(self, [self, depName, updateErrorString]() {
+            if (!self)
+                return;
+
+            self->SetUpdating(false);
 
             if (updateErrorString.empty()) {
-                Logger::Info("Successfully updated " + _name.toStdString());
-                SetUpdateAvailable(false);
-                UpdateVersion();
+                Logger::Info("Successfully updated " + depName);
+                self->SetUpdateAvailable(false);
+                self->UpdateVersion();
             } else {
-                Logger::Warning("Failed to update " + _name.toStdString() + ": " + updateErrorString);
-                SetUpdateAvailable(true);
+                Logger::Warning("Failed to update " + depName + ": " + updateErrorString);
+                self->SetUpdateAvailable(true);
 
-                emit updateError(QString::fromStdString(updateErrorString));
+                emit self->updateError(QString::fromStdString(updateErrorString));
             }
         }, Qt::QueuedConnection);
     }).detach();
@@ -243,29 +282,41 @@ void DependencyInfo::Download()
 
     SetDownloading(true);
 
-    std::thread([this]() {
+    QPointer<DependencyInfo> self(this);
+    std::string depName = _name.toStdString();
+    auto downloadFn = _downloadFunction;
+    std::thread([self, depName, downloadFn]() {
+        if (!self || NetworkRequest::IsShuttingDown())
+            return;
+
         std::string downloadErrorString;
         try {
-            downloadErrorString = _downloadFunction();
+            downloadErrorString = downloadFn();
         } catch (const std::exception& e) {
             downloadErrorString = "Unexpected error: " + std::string(e.what());
         } catch (...) {
             downloadErrorString = "Unexpected error while downloading";
         }
 
+        if (!self || NetworkRequest::IsShuttingDown())
+            return;
+
         // Call gui stuff on the main thread
-        QMetaObject::invokeMethod(this, [this, downloadErrorString]() {
-            SetDownloading(false);
+        QMetaObject::invokeMethod(self, [self, depName, downloadErrorString]() {
+            if (!self)
+                return;
+
+            self->SetDownloading(false);
 
             if (downloadErrorString.empty()) {
-                Logger::Info("Successfully downloaded " + _name.toStdString());
-                CheckInstalled();
-                UpdateVersion();
-                SetUpdateAvailable(false);
+                Logger::Info("Successfully downloaded " + depName);
+                self->CheckInstalled();
+                self->UpdateVersion();
+                self->SetUpdateAvailable(false);
             } else {
-                Logger::Warning("Failed to download " + _name.toStdString() + ": " + downloadErrorString);
+                Logger::Warning("Failed to download " + depName + ": " + downloadErrorString);
 
-                emit downloadError(QString::fromStdString(downloadErrorString));
+                emit self->downloadError(QString::fromStdString(downloadErrorString));
             }
         }, Qt::QueuedConnection);
     }).detach();

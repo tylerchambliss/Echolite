@@ -409,10 +409,26 @@ Rectangle {
         }
     }
 
+    // Dependency Updates Popup
+    DependencyUpdatesPopup {
+        id: dependencyUpdatesPopup
+        shown: (_manager.info.updates.anyDependencyUpdateAvailable || isUpdatingAny) && !skippedForSession && !_manager.music.isDownloading && (parent ? parent.visible : false) && !missingDependenciesPopup.visible
+
+        radius: parent.radius
+
+        onShownChanged: {
+            if (shown)
+                return
+
+            if (!addTracksPopup.shown)
+                downloadButton.forceActiveFocus()
+        }
+    }
+
     // Add Tracks Popup
     AddTracksPopup {
         id: addTracksPopup
-        shown: _manager.music.addTracksPopup.visible && (parent ? parent.visible : false) && !missingDependenciesPopup.visible
+        shown: _manager.music.addTracksPopup.visible && (parent ? parent.visible : false) && !missingDependenciesPopup.visible && !dependencyUpdatesPopup.visible
         
         radius: parent.radius
 

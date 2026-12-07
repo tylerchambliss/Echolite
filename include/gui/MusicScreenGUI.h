@@ -60,6 +60,8 @@ class MusicScreenGUI : public QObject
         bool GetDownloadButtonCancels() const;
         QString GetPlayPauseButtonText() const;
         QString GetPlayPauseButtonIcon() const;
+
+        void Shutdown();
     public slots:
         void DownloadButtonClicked();
         void PlayPauseButtonClicked();

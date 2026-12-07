@@ -13,6 +13,10 @@ Window {
     minimumHeight: 400
     title: "Echolite"
 
+    onClosing: {
+        Qt.quit()
+    }
+
     // Setup the title bar
     WindowAgent {
         id: windowAgent

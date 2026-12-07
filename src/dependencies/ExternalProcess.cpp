@@ -1,5 +1,21 @@
 #include "ExternalProcess.h"
 
+void ExternalProcess::RequestShutdown()
+{
+    _shuttingDown.store(true);
+    _cancelGeneration.fetch_add(1);
+}
+
+bool ExternalProcess::IsShuttingDown()
+{
+    return _shuttingDown.load();
+}
+
+void ExternalProcess::CancelActiveProcesses()
+{
+    _cancelGeneration.fetch_add(1);
+}
+
 ExternalProcess::ExternalProcess(const std::filesystem::path& path)
     : _path(path) {}
 
@@ -104,7 +120,10 @@ std::vector<std::string> ExternalProcess::GetArgs()
 ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::function<void(std::string)> lineAvailableCallback)
 {
     ExternalProcessResult result;
+    if (_shuttingDown.load())
+        return result;
 
+    uint64_t startGen = _cancelGeneration.load();
     std::chrono::milliseconds timeout(timeoutMs);
     bool usingTimeout = timeout.count() > 0;
 
@@ -157,15 +176,23 @@ ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::functi
     }
 
     std::atomic<bool> killed{false};
-    std::thread timeoutWatchdog;
-    if (usingTimeout) {
-        timeoutWatchdog = std::thread([&]() {
-            if (WaitForSingleObject(processInfo.hProcess, (DWORD)timeout.count()) == WAIT_TIMEOUT) {
+    std::atomic<bool> processFinished{false};
+    std::chrono::steady_clock::time_point timeoutDeadline = std::chrono::steady_clock::now() + timeout;
+    std::thread timeoutWatchdog([&]() {
+        while (!processFinished.load()) {
+            if (_shuttingDown.load() || _cancelGeneration.load() != startGen) {
+                TerminateProcess(processInfo.hProcess, 1);
+                return;
+            }
+            if (usingTimeout && std::chrono::steady_clock::now() >= timeoutDeadline) {
                 killed = true;
                 TerminateProcess(processInfo.hProcess, 1);
+                return;
             }
-        });
-    }
+            if (WaitForSingleObject(processInfo.hProcess, 100) == WAIT_OBJECT_0)
+                return;
+        }
+    });
 
     std::string output = "";
     std::string lineBuffer = "";
@@ -202,6 +229,7 @@ ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::functi
     }
 
     WaitForSingleObject(processInfo.hProcess, INFINITE);
+    processFinished.store(true);
 
     if (timeoutWatchdog.joinable())
         timeoutWatchdog.join();
@@ -264,14 +292,20 @@ ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::functi
 
     std::chrono::time_point timeoutDeadline = std::chrono::steady_clock::now() + timeout;
     bool killed = false;
+    bool cancelled = false;
 
     std::string output = "";
     std::string lineBuffer = "";
     char buffer[256];
 
     while (true) {
-        // Kill if over deadline or process doesnt return anything in time
-        int waitMs = -1;
+        if (_shuttingDown.load() || _cancelGeneration.load() != startGen) {
+            cancelled = true;
+            break;
+        }
+
+        // Poll in 200ms slices so cancellation and shutdown abort subprocesses promptly
+        int waitMs = 200;
         if (usingTimeout) {
             long timeRemaining = std::chrono::duration_cast<std::chrono::milliseconds>(timeoutDeadline - std::chrono::steady_clock::now()).count();
             if (timeRemaining <= 0) {
@@ -279,7 +313,8 @@ ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::functi
                 break;
             }
 
-            waitMs = (int)timeRemaining;
+            if (timeRemaining < waitMs)
+                waitMs = (int)timeRemaining;
         }
 
         pollfd pollFd{ pipeFd[0], POLLIN, 0 };
@@ -292,8 +327,7 @@ ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::functi
             break;
         }
         if (ready == 0) {
-            killed = true;
-            break;
+            continue;
         }
 
         // Read the process
@@ -327,8 +361,8 @@ ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::functi
         }
     }
 
-    if (killed) {
-        Logger::Info("Process timed out");
+    if (killed || cancelled) {
+        Logger::Info(killed ? "Process timed out" : "Process cancelled");
         kill(-pid, SIGKILL);
     }
 

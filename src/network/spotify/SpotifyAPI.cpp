@@ -50,10 +50,19 @@ nlohmann::json SpotifyAPI::GetPageJson(const std::string& endpoint, const std::s
 
 void SpotifyAPI::WaitForRateLimit()
 {
+    uint64_t startGen = NetworkRequest::GetCancelGeneration();
     std::chrono::time_point currentTime = std::chrono::system_clock::now();
     std::chrono::milliseconds msSinceLastRequest = std::chrono::duration_cast<std::chrono::milliseconds>(currentTime - _lastRequestTime);
-    if (msSinceLastRequest < RATE_LIMIT_MS)
-        std::this_thread::sleep_for(RATE_LIMIT_MS - msSinceLastRequest);
+    if (msSinceLastRequest < RATE_LIMIT_MS) {
+        auto remaining = RATE_LIMIT_MS - msSinceLastRequest;
+        while (remaining.count() > 0) {
+            if (NetworkRequest::IsShuttingDown() || NetworkRequest::GetCancelGeneration() != startGen)
+                return;
+            auto step = remaining > std::chrono::milliseconds(50) ? std::chrono::milliseconds(50) : remaining;
+            std::this_thread::sleep_for(step);
+            remaining -= step;
+        }
+    }
 
     _lastRequestTime = std::chrono::system_clock::now();
 }
@@ -84,6 +93,10 @@ AlbumTracks SpotifyAPI::GetAlbum(const std::string& id)
 
 PlaylistTracks SpotifyAPI::GetPlaylist(const std::string& id)
 {
+    uint64_t startGen = NetworkRequest::GetCancelGeneration();
+    if (NetworkRequest::IsShuttingDown())
+        return PlaylistTracks();
+
     SpotifyAuth auth;
     {
         std::lock_guard<std::mutex> lock(_authMutex);
@@ -91,6 +104,9 @@ PlaylistTracks SpotifyAPI::GetPlaylist(const std::string& id)
             _spotifyAuth = SpotifyAuthRetriever::GetAuth(GetRequest("playlist", id).Url);
         auth = _spotifyAuth;
     }
+
+    if (NetworkRequest::IsShuttingDown() || NetworkRequest::GetCancelGeneration() != startGen)
+        return PlaylistTracks();
     
     if (auth.Authorization.empty()) {
         // Could not get auth, return first 30 tracks
@@ -108,7 +124,13 @@ PlaylistTracks SpotifyAPI::GetPlaylist(const std::string& id)
     unsigned int retrievedTracks = 0;
 
     while (retrievedTracks < totalTracks) {
+        if (NetworkRequest::IsShuttingDown() || NetworkRequest::GetCancelGeneration() != startGen)
+            return PlaylistTracks();
+
         WaitForRateLimit();
+
+        if (NetworkRequest::IsShuttingDown() || NetworkRequest::GetCancelGeneration() != startGen)
+            return PlaylistTracks();
 
         NetworkRequest request;
         request.Url = "https://api-partner.spotify.com/pathfinder/v2/query";

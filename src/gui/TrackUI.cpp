@@ -1,4 +1,7 @@
 #include "TrackUI.h"
+#include "NetworkRequest.h"
+
+#include <QPointer>
 
 TrackUI::TrackUI(const TrackData& data, QObject* parent) : QObject(parent), _data(data)
 {
@@ -72,23 +75,32 @@ void TrackUI::FindCoverArtUrl()
 
 void TrackUI::LoadCoverArt()
 {
-    std::thread([this]() {
+    QPointer<TrackUI> self(this);
+    TrackData dataCopy = _data;
+    std::thread([self, dataCopy]() {
+        if (!self || NetworkRequest::IsShuttingDown())
+            return;
+
         // Check if the cover art exists
-        std::filesystem::path imageFilePath = Paths::GetTrackImagePathNoExtension(_data);
+        std::filesystem::path imageFilePath = Paths::GetTrackImagePathNoExtension(dataCopy);
         std::filesystem::path imagePath = FileUtils::FindPathWithAnyExtension(imageFilePath.parent_path(), imageFilePath.filename());
         if (imagePath.empty()) {
             // Download the image
-            Image image = ImageHandler::DownloadImage(_data.Album.ImageUrl);
-            if (image.Data == nullptr)
+            Image image = ImageHandler::DownloadImage(dataCopy.Album.ImageUrl);
+            if (!self || NetworkRequest::IsShuttingDown() || image.Data == nullptr)
                 return;
 
             imagePath = ImageHandler::SaveImage(imageFilePath, image);
             if (imagePath.empty())
                 return;
         }
+
+        if (!self || NetworkRequest::IsShuttingDown())
+            return;
         
-        QMetaObject::invokeMethod(this, [this, imagePath]() {
-            SetCoverArtUrl(imagePath);
+        QMetaObject::invokeMethod(self, [self, imagePath]() {
+            if (self)
+                self->SetCoverArtUrl(imagePath);
         }, Qt::QueuedConnection);
     }).detach();
 }

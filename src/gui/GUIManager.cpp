@@ -27,6 +27,14 @@ SettingsScreenGUI* GUIManager::GetSettingsManager() const
     return _settingsManager;
 }
 
+void GUIManager::Shutdown()
+{
+    if (_musicManager != nullptr)
+        _musicManager->Shutdown();
+
+    _trayIcon.hide();
+}
+
 void GUIManager::SetupTrayIcon()
 {
     QAction* quitAction = new QAction("Quit");

@@ -65,7 +65,7 @@ class DownloadManager
         std::atomic<int> _totalTracks = 0;
 
         bool _paused = false;
-        bool _stopping = false;
+        std::atomic<bool> _stopping = false;
         int _unpausedThreads = 0;
         std::condition_variable _queueCv;
 

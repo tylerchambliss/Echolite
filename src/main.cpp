@@ -2,6 +2,8 @@
 #include "ArgumentParser.h"
 #include "GUIManager.h"
 #include "Config.h"
+#include "NetworkRequest.h"
+#include "ExternalProcess.h"
 
 #include <random>
 
@@ -70,6 +72,7 @@ int main(int argc, char** argv)
     if (argsUsed) return 0;
 
     QApplication app(argc, argv);
+    app.setQuitOnLastWindowClosed(true);
     app.setWindowIcon(QIcon(":/icons/Icon.png"));
 
     QFont appFont = app.font();
@@ -83,12 +86,22 @@ int main(int argc, char** argv)
     Config::Load();
 
     GUIManager manager;
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &manager, [&manager]() {
+        NetworkRequest::RequestShutdown();
+        ExternalProcess::RequestShutdown();
+        manager.Shutdown();
+    });
+
     QQmlApplicationEngine engine;
     QWK::registerTypes(&engine);
     engine.rootContext()->setContextProperty("_manager", &manager);
     engine.loadFromModule(APP_NAME, "Main");
 
     int output = app.exec();
+
+    NetworkRequest::RequestShutdown();
+    ExternalProcess::RequestShutdown();
+    manager.Shutdown();
 
     Logger::Info("Exiting");
     Logger::Flush();

@@ -194,6 +194,8 @@ void UpdatesScreenGUI::CreateDependency(const DependencyInfo::EDependency& type,
     _dependencies.insert(type, dependencyInfo);
 
     connect(dependencyInfo, &DependencyInfo::InstalledChanged, this, &UpdatesScreenGUI::CheckAllDependenciesInstalled);
+    connect(dependencyInfo, &DependencyInfo::InstalledChanged, this, &UpdatesScreenGUI::CheckAllDependenciesUpToDate);
+    connect(dependencyInfo, &DependencyInfo::InstalledOnSystemChanged, this, &UpdatesScreenGUI::CheckAllDependenciesUpToDate);
     connect(dependencyInfo, &DependencyInfo::UpdateAvailableChanged, this, &UpdatesScreenGUI::CheckAllDependenciesUpToDate);
 }
 
@@ -211,14 +213,23 @@ void UpdatesScreenGUI::CheckAllDependenciesInstalled()
 
 void UpdatesScreenGUI::CheckAllDependenciesUpToDate()
 {
-    for (DependencyInfo* info : _dependencies) {
+    bool anyUpdate = false;
+    bool anyDepUpdate = false;
+
+    for (auto it = _dependencies.constBegin(); it != _dependencies.constEnd(); ++it) {
+        DependencyInfo* info = it.value();
         if (info->GetUpdateAvailable()) {
-            SetAnyUpdateAvailable(true);
-            return;
+            anyUpdate = true;
+            if (it.key() != DependencyInfo::EDependency::Echolite &&
+                info->GetInstalled() &&
+                !info->GetInstalledOnSystem()) {
+                anyDepUpdate = true;
+            }
         }
     }
 
-    SetAnyUpdateAvailable(false);
+    SetAnyUpdateAvailable(anyUpdate);
+    SetAnyDependencyUpdateAvailable(anyDepUpdate);
 }
 
 void UpdatesScreenGUI::CheckForUpdatesButtonClicked()

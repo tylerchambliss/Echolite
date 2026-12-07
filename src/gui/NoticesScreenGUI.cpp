@@ -1,5 +1,8 @@
 #include "NoticesScreenGUI.h"
 
+#include <QCoreApplication>
+#include <QPointer>
+
 NoticesScreenGUI::NoticesScreenGUI(QObject* parent) : QObject(parent)
 {
     if (Config::AutoCheckForNotices)
@@ -30,24 +33,47 @@ void NoticesScreenGUI::UpdateNotices()
     SetFailedToGetNotices(false);
     SetLoadingNotices(true);
 
-    std::thread([this]() {
+    QPointer<NoticesScreenGUI> self(this);
+    std::thread([self]() {
+        if (NetworkRequest::IsShuttingDown() || !self)
+            return;
+
         NetworkRequest request;
         request.Url = NOTICES_URL;
         NetworkResponse response = request.Get();
 
-        nlohmann::json noticesCache = LoadNoticesCache();
+        if (NetworkRequest::IsShuttingDown() || !self)
+            return;
+
+        nlohmann::json noticesCache = self->LoadNoticesCache();
 
         nlohmann::json json;
-        if (response.CurlCode == CURLE_OK) {
-            json = nlohmann::json::parse(response.Body);
-            UpdateNoticesCache(json);
+        bool parsedOnline = false;
+        if (response.CurlCode == CURLE_OK && response.HTTPCode >= 200 && response.HTTPCode < 300 && !response.Body.empty()) {
+            try {
+                nlohmann::json parsed = nlohmann::json::parse(response.Body);
+                if (parsed.is_array()) {
+                    json = std::move(parsed);
+                    parsedOnline = true;
+                    self->UpdateNoticesCache(json);
+                }
+            } catch (const std::exception& e) {
+                Logger::Warning("Failed to parse notices JSON: " + std::string(e.what()));
+            }
         } else {
             Logger::Warning("Failed to get notices, using cache: " + std::string(curl_easy_strerror(response.CurlCode)));
-            json = noticesCache;
-            if (noticesCache.empty())
-                return;
         }
-        QMetaObject::invokeMethod(this, [this, json, noticesCache]() {
+
+        if (!parsedOnline) {
+            json = noticesCache;
+        }
+
+        if (NetworkRequest::IsShuttingDown() || !self)
+            return;
+
+        QMetaObject::invokeMethod(self, [self, json, noticesCache]() {
+            if (!self)
+                return;
             // Must make the notices on the main thread
 
             // Mark any new notices
@@ -56,35 +82,39 @@ void NoticesScreenGUI::UpdateNotices()
             if (noticesCache.size() != 0)
                 noticesDifference = json.size() - noticesCache.size();
                 
-            SetNewNoticeAvailable(noticesDifference > 0);
+            self->SetNewNoticeAvailable(noticesDifference > 0);
 
             QList<Notice*> notices;
-            for (int i = 0; i < json.size(); i++) {
-                nlohmann::json noticeJson = json[i];
+            if (json.is_array()) {
+                for (int i = 0; i < static_cast<int>(json.size()); i++) {
+                    const nlohmann::json& noticeJson = json[i];
+                    if (!noticeJson.is_object())
+                        continue;
 
-                Notice* notice = new Notice(this);
-                notice->Index = i;
-                notice->ReleaseDate = QString::fromStdString(noticeJson["release_date"]);
-                notice->Title = QString::fromStdString(noticeJson["title"]);
-                notice->Content = QString::fromStdString(noticeJson["content"]);
-                notice->SetIsNew(noticesDifference > 0);
+                    Notice* notice = new Notice(self);
+                    notice->Index = i;
+                    notice->ReleaseDate = QString::fromStdString(noticeJson.value("release_date", ""));
+                    notice->Title = QString::fromStdString(noticeJson.value("title", ""));
+                    notice->Content = QString::fromStdString(noticeJson.value("content", ""));
+                    notice->SetIsNew(noticesDifference > 0);
 
-                connect(notice, &Notice::IsNewChanged, this, &NoticesScreenGUI::AnyNoticeIsNewChanged);
+                    QObject::connect(notice, &Notice::IsNewChanged, self, &NoticesScreenGUI::AnyNoticeIsNewChanged);
 
-                notices.push_back(notice);
+                    notices.push_back(notice);
 
-                if (noticesDifference > 0)
-                    noticesDifference--;
+                    if (noticesDifference > 0)
+                        noticesDifference--;
+                }
             }
 
-            SetLoadingNotices(false);
+            self->SetLoadingNotices(false);
 
             if (notices.size() == 0) {
-                SetFailedToGetNotices(true);
+                self->SetFailedToGetNotices(true);
             } else {
-                _notices = notices;
-                SelectNotice(_selectedNoticeIndex);
-                emit NoticesChanged();
+                self->_notices = notices;
+                self->SelectNotice(self->_selectedNoticeIndex);
+                emit self->NoticesChanged();
             }
         }, Qt::QueuedConnection);
     }).detach();
@@ -123,7 +153,17 @@ nlohmann::json NoticesScreenGUI::LoadNoticesCache()
     std::string contents = std::string((std::istreambuf_iterator<char>(file)), (std::istreambuf_iterator<char>()));
     file.close();
 
-    nlohmann::json json = nlohmann::json::parse(contents);
+    if (contents.empty())
+        return {};
+
+    nlohmann::json json;
+    try {
+        json = nlohmann::json::parse(contents);
+    } catch (const std::exception& e) {
+        Logger::Warning("Could not parse notices cache json: " + std::string(e.what()));
+        return {};
+    }
+
     if (!json.is_array()) {
         Logger::Warning("Could not read notices json");
         return {};

@@ -24,6 +24,8 @@ class GUIManager : public QObject
         MusicScreenGUI* GetMusicManager() const;
         InfoScreenGUI* GetInfoManager() const;
         SettingsScreenGUI* GetSettingsManager() const;
+
+        void Shutdown();
     private:
         void SetupTrayIcon();
         void SetupColours();

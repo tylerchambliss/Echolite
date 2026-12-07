@@ -1,5 +1,8 @@
 #include "SupportersScreenGUI.h"
 
+#include <QCoreApplication>
+#include <QPointer>
+
 SupportersScreenGUI::SupportersScreenGUI(QObject* parent) : QObject(parent) {}
 
 QList<SupporterSection> SupportersScreenGUI::GetSupporterSections()
@@ -12,30 +15,55 @@ void SupportersScreenGUI::UpdateSupporters()
     SetFailedToGetSupporters(false);
     SetLoadingSupporters(true);
 
-    std::thread([this]() {
+    QPointer<SupportersScreenGUI> self(this);
+    std::thread([self]() {
+        if (NetworkRequest::IsShuttingDown() || !self)
+            return;
+
         NetworkRequest request;
         request.Url = SUPPORTERS_URL;
         NetworkResponse response = request.Get();
 
+        if (NetworkRequest::IsShuttingDown() || !self)
+            return;
+
         nlohmann::json json;
-        if (response.CurlCode == CURLE_OK) {
-            json = nlohmann::json::parse(response.Body);
-            UpdateSupportersCache(json);
+        bool parsedOnline = false;
+        if (response.CurlCode == CURLE_OK && response.HTTPCode >= 200 && response.HTTPCode < 300 && !response.Body.empty()) {
+            try {
+                nlohmann::json parsed = nlohmann::json::parse(response.Body);
+                if (parsed.is_object()) {
+                    json = std::move(parsed);
+                    parsedOnline = true;
+                    self->UpdateSupportersCache(json);
+                }
+            } catch (const std::exception& e) {
+                Logger::Warning("Failed to parse supporters JSON: " + std::string(e.what()));
+            }
         } else {
-            Logger::Warning("Failed to get notices, using cache: " + std::string(curl_easy_strerror(response.CurlCode)));
-            json = LoadSupportersCache();
-            if (json.empty())
-                return;
+            Logger::Warning("Failed to get supporters, using cache: " + std::string(curl_easy_strerror(response.CurlCode)));
         }
+
+        if (!parsedOnline) {
+            json = self->LoadSupportersCache();
+        }
+
+        if (NetworkRequest::IsShuttingDown() || !self)
+            return;
         
         QList<SupporterSection> supporterSections;
 
         // Monthly supporters
+        if (json.is_object() && json.contains("current_supporters") && json["current_supporters"].is_object()) {
         nlohmann::json currentSupportersJson = json["current_supporters"];
         for (auto it : currentSupportersJson.items()) {
+            if (!it.value().is_array())
+                continue;
             QList<Supporter> supporters;
-            for (nlohmann::json supporterJson : it.value()) {
-                QDate qDate = QDate::fromString(QString::fromStdString(supporterJson["start_date"]), "yyyy-MM-dd");
+            for (const nlohmann::json& supporterJson : it.value()) {
+                if (!supporterJson.is_object())
+                    continue;
+                QDate qDate = QDate::fromString(QString::fromStdString(supporterJson.value("start_date", "")), "yyyy-MM-dd");
                 int daysSince = qDate.daysTo(QDate::currentDate());
 
                 QString timeString = "";
@@ -50,7 +78,7 @@ void SupportersScreenGUI::UpdateSupporters()
                 }
 
                 Supporter supporter;
-                supporter.Name = QString::fromStdString(supporterJson["name"]);
+                supporter.Name = QString::fromStdString(supporterJson.value("name", ""));
                 supporter.TimeString = timeString;
                 
                 supporters.push_front(supporter);
@@ -61,12 +89,16 @@ void SupportersScreenGUI::UpdateSupporters()
             section.Supporters = supporters;
             supporterSections.push_back(section);
         }
+        }
 
         // One time supporters
+        if (json.is_object() && json.contains("one_time") && json["one_time"].is_array()) {
         nlohmann::json oneTimeSupportersJson = json["one_time"];
         QList<Supporter> oneTimeSupporters;
-        for (nlohmann::json supporterJson : oneTimeSupportersJson) {
-            QDate qDate = QDate::fromString(QString::fromStdString(supporterJson["date"]), "yyyy-MM-dd");
+        for (const nlohmann::json& supporterJson : oneTimeSupportersJson) {
+            if (!supporterJson.is_object())
+                continue;
+            QDate qDate = QDate::fromString(QString::fromStdString(supporterJson.value("date", "")), "yyyy-MM-dd");
             int daysSince = qDate.daysTo(QDate::currentDate());
 
             QString timeString = "";
@@ -81,7 +113,7 @@ void SupportersScreenGUI::UpdateSupporters()
             }
 
             Supporter supporter;
-            supporter.Name = QString::fromStdString(supporterJson["name"]);
+            supporter.Name = QString::fromStdString(supporterJson.value("name", ""));
             supporter.TimeString = timeString;
 
             oneTimeSupporters.push_front(supporter);
@@ -91,15 +123,22 @@ void SupportersScreenGUI::UpdateSupporters()
         oneTimeSupportersSection.Title = "One Time Donators";
         oneTimeSupportersSection.Supporters = oneTimeSupporters;
         supporterSections.push_back(oneTimeSupportersSection);
+        }
 
-        QMetaObject::invokeMethod(this, [this, supporterSections]() {
-            SetLoadingSupporters(false);
+        if (NetworkRequest::IsShuttingDown() || !self)
+            return;
+
+        QMetaObject::invokeMethod(self, [self, supporterSections]() {
+            if (!self)
+                return;
+
+            self->SetLoadingSupporters(false);
 
             if (supporterSections.size() == 0) {
-                SetFailedToGetSupporters(true);
+                self->SetFailedToGetSupporters(true);
             } else {
-                _supporterSections = supporterSections;
-                emit SupporterSectionsChanged();
+                self->_supporterSections = supporterSections;
+                emit self->SupporterSectionsChanged();
             }
         }, Qt::QueuedConnection);
 
@@ -137,7 +176,15 @@ nlohmann::json SupportersScreenGUI::LoadSupportersCache()
     std::string contents = std::string((std::istreambuf_iterator<char>(file)), (std::istreambuf_iterator<char>()));
     file.close();
 
-    return nlohmann::json::parse(contents);
+    if (contents.empty())
+        return {};
+
+    try {
+        return nlohmann::json::parse(contents);
+    } catch (const std::exception& e) {
+        Logger::Warning("Could not parse supporters cache json: " + std::string(e.what()));
+        return {};
+    }
 }
 
 std::filesystem::path SupportersScreenGUI::GetSupportersCachePath()

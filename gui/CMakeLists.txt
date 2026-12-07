@@ -32,6 +32,7 @@ qt6_add_qml_module(${PROJECT_NAME}_qml
         music_screen/Track.qml
         music_screen/AddTracksPopup.qml
         music_screen/MissingDependenciesPopup.qml
+        music_screen/DependencyUpdatesPopup.qml
         music_screen/DependencyInstalledVisual.qml
         info_screen/InfoScreen.qml
         info_screen/InfoScreenUpdatesLeft.qml

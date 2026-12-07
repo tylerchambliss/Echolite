@@ -1,5 +1,7 @@
 #include "MusicScreenGUI.h"
 
+#include <QPointer>
+
 MusicScreenGUI::MusicScreenGUI(QObject* parent) : QObject(parent)
 {
     connect(this, &MusicScreenGUI::TracksChanged, this, &MusicScreenGUI::TracksDownloadsCompletedChanged);
@@ -76,6 +78,11 @@ void MusicScreenGUI::OnDownloadRequested(const std::string& link, const std::str
     if (Config::DefaultSaveLocation.empty()) {
         Config::DefaultSaveLocation = FileUtils::PathFromUtf8(destinationFolder);
     }
+}
+
+void MusicScreenGUI::Shutdown()
+{
+    _downloader.Stop();
 }
 
 void MusicScreenGUI::DownloadButtonClicked()
@@ -676,6 +683,7 @@ void MusicScreenGUI::CheckDownloadEvents()
                 _hasFinished = true;
                 _wasCancelled = true;
                 _wasPaused = false;
+                _addTracksPopup->SetCheckingInputs(false);
 
                 if (e.SuccessfulDownloads > 0 && Config::AutoOpenDownloadFolder)
                     QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(e.OutputFolder)));
@@ -724,8 +732,21 @@ void MusicScreenGUI::UpdateBackgroundImage(const PlaylistData& playlistData)
 {
     SetLoadingBackgroundImage(true);
 
-    std::thread([this, playlistData]() {
+    QPointer<MusicScreenGUI> self(this);
+    std::thread([self, playlistData]() {
+        auto disableSafely = [&]() {
+            if (!self || NetworkRequest::IsShuttingDown())
+                return;
+            QMetaObject::invokeMethod(self, [self]() {
+                if (self)
+                    self->SetLoadingBackgroundImage(false);
+            }, Qt::QueuedConnection);
+        };
+
         try {
+            if (!self || NetworkRequest::IsShuttingDown())
+                return;
+
             std::filesystem::path tempImagesFolder = Paths::GetImagesDir();
             std::string fileName = playlistData.GetUniqueId();
             fileName = FileUtils::ValidateFileName(fileName);
@@ -736,30 +757,37 @@ void MusicScreenGUI::UpdateBackgroundImage(const PlaylistData& playlistData)
             if (imageFilePath.empty()) {
                 // Download
                 Image image = ImageHandler::DownloadImage(playlistData.ImageUrl);
+                if (!self || NetworkRequest::IsShuttingDown())
+                    return;
                 if (image.Data == nullptr) {
-                    DisableBackgroundImageLoadingSafely();
+                    disableSafely();
                     return;
                 }
 
                 imageFilePath = ImageHandler::SaveImage(imageFilePathNoExtension, image);
                 if (imageFilePath.empty()) {
-                    DisableBackgroundImageLoadingSafely();
+                    disableSafely();
                     return;
                 }
             }
 
+            if (!self || NetworkRequest::IsShuttingDown())
+                return;
+
             QString pathString = QString::fromStdString(FileUtils::PathToUtf8(imageFilePath));
             pathString = QUrl::fromLocalFile(pathString).toString();
-            QMetaObject::invokeMethod(this, [this, pathString]() {
-                SetBackgroundImagePath(pathString);
-                SetLoadingBackgroundImage(false);
+            QMetaObject::invokeMethod(self, [self, pathString]() {
+                if (!self)
+                    return;
+                self->SetBackgroundImagePath(pathString);
+                self->SetLoadingBackgroundImage(false);
             }, Qt::QueuedConnection);
         } catch (const std::exception& e) {
             Logger::Error("Exception while updating background image: " + std::string(e.what()));
-            DisableBackgroundImageLoadingSafely();
+            disableSafely();
         } catch (...) {
             Logger::Error("Unknown exception while updating background image");
-            DisableBackgroundImageLoadingSafely();
+            disableSafely();
         }
     }).detach();
 }
@@ -768,58 +796,79 @@ void MusicScreenGUI::UpdateBackgroundImage(const std::string& url)
 {
     SetLoadingBackgroundImage(true);
 
-    std::thread([this, url]() {
+    QPointer<MusicScreenGUI> self(this);
+    std::thread([self, url]() {
+        auto disableSafely = [&]() {
+            if (!self || NetworkRequest::IsShuttingDown())
+                return;
+            QMetaObject::invokeMethod(self, [self]() {
+                if (self)
+                    self->SetLoadingBackgroundImage(false);
+            }, Qt::QueuedConnection);
+        };
+
         try {
+            if (!self || NetworkRequest::IsShuttingDown())
+                return;
+
             EPlatform platform = PlatformDetector::GetPlatformFromUrl(url);
             if (platform == EPlatform::Unknown) {
-                DisableBackgroundImageLoadingSafely();
+                disableSafely();
                 return;
             }
 
             std::unique_ptr<IPlatformDownloader> platformDownloader = PlatformFactory::CreateDownloader(platform);
             if (platformDownloader == nullptr) {
-                DisableBackgroundImageLoadingSafely();
+                disableSafely();
                 return;
             }
 
             ELinkType linkType = platformDownloader->GetLinkType(url);
             if (linkType == ELinkType::Unknown) {
-                DisableBackgroundImageLoadingSafely();
+                disableSafely();
                 return;
             }
 
+            PlaylistData playlistData(platform);
+            bool hasPlaylistData = false;
             switch (linkType) {
                 case ELinkType::Track: {
                     TrackData track = platformDownloader->GetTrack(url);
-
-                    PlaylistData playlistData(platform);
                     playlistData.Id = track.Id;
                     playlistData.ImageUrl = track.Album.ImageUrl;
-                    UpdateBackgroundImage(playlistData);
-
+                    hasPlaylistData = !playlistData.ImageUrl.empty();
                     break;
                 } case ELinkType::Playlist: {
                     PlaylistTracks playlist = platformDownloader->GetPlaylist(url);
-                    UpdateBackgroundImage(playlist.Data);
-
+                    playlistData = playlist.Data;
+                    hasPlaylistData = !playlistData.ImageUrl.empty();
                     break;
                 } case ELinkType::Album: {
                     AlbumTracks album = platformDownloader->GetAlbum(url);
-
-                    PlaylistData playlistData(platform);
                     playlistData.Id = album.Data.Id;
                     playlistData.ImageUrl = album.Data.ImageUrl;
-                    UpdateBackgroundImage(playlistData);
-
+                    hasPlaylistData = !playlistData.ImageUrl.empty();
                     break;
                 }
             }
+
+            if (!self || NetworkRequest::IsShuttingDown())
+                return;
+
+            if (hasPlaylistData) {
+                QMetaObject::invokeMethod(self, [self, playlistData]() {
+                    if (self)
+                        self->UpdateBackgroundImage(playlistData);
+                }, Qt::QueuedConnection);
+            } else {
+                disableSafely();
+            }
         } catch (const std::exception& e) {
             Logger::Error("Exception while updating background image from url: " + std::string(e.what()));
-            DisableBackgroundImageLoadingSafely();
+            disableSafely();
         } catch (...) {
             Logger::Error("Unknown exception while updating background image from url");
-            DisableBackgroundImageLoadingSafely();
+            disableSafely();
         }
     }).detach();
 }

@@ -23,6 +23,7 @@ class UpdatesScreenGUI : public QObject
     Q_PROPERTY(DependencyInfo* selectedDependency READ GetSelectedDependency NOTIFY SelectedDependencyChanged)
     SIMPLE_QPROPERTY(bool, allInstalled, AllInstalled, _allInstalled)
     SIMPLE_QPROPERTY(bool, anyUpdateAvailable, AnyUpdateAvailable, _anyUpdateAvailable)
+    SIMPLE_QPROPERTY(bool, anyDependencyUpdateAvailable, AnyDependencyUpdateAvailable, _anyDependencyUpdateAvailable)
 
     public:
         explicit UpdatesScreenGUI(QObject* parent = 0);
@@ -46,6 +47,7 @@ class UpdatesScreenGUI : public QObject
         
         bool _allInstalled = false;
         bool _anyUpdateAvailable = false;
+        bool _anyDependencyUpdateAvailable = false;
     signals:
         void SelectedDependencyChanged();
 };

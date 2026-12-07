@@ -6,6 +6,8 @@
 #include "Paths.h"
 #include "StringUtils.h"
 
+#include <atomic>
+#include <cstdint>
 #include <vector>
 #include <functional>
 #include <chrono>
@@ -31,6 +33,10 @@ class ExternalProcess
         static ExternalProcess GetRelativeProcess(const std::filesystem::path& relativePath);
         static std::optional<std::filesystem::path> FindInstalledPath(const std::string& fileNameNoExtension);
 
+        static void RequestShutdown();
+        static bool IsShuttingDown();
+        static void CancelActiveProcesses();
+
         void AddArgument(const std::string& arg);
         void AddArgument(const std::string& arg, const std::string& value);
 
@@ -43,6 +49,9 @@ class ExternalProcess
         std::string QuoteArg(std::string arg);
 #endif
     private:
+        static inline std::atomic<bool> _shuttingDown{false};
+        static inline std::atomic<uint64_t> _cancelGeneration{0};
+
         std::filesystem::path _path;
         std::vector<std::string> _args;
 };

@@ -131,17 +131,22 @@ OverlayPopup {
             }
 
             CustomButton {
-                visible: _manager.music.tracks.length != 0
+                visible: _manager.music.tracks.length != 0 || _manager.music.addTracksPopup.checkingInputs
 
                 width: parent.width
                 height: 30
-                enabled: !_manager.music.addTracksPopup.checkingInputs
-                text: "Close"
+                text: _manager.music.addTracksPopup.checkingInputs ? "Cancel" : "Close"
                 font.bold: true
                 font.pixelSize: 16
                 backgroundColour: '#9A607D'
 
-                onClicked: _manager.music.addTracksPopup.visible = false
+                onClicked: {
+                    if (_manager.music.addTracksPopup.checkingInputs) {
+                        _manager.music.DownloadButtonClicked()
+                    } else {
+                        _manager.music.addTracksPopup.visible = false
+                    }
+                }
             }
         }
     }

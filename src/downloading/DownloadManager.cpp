@@ -4,13 +4,7 @@ DownloadManager::DownloadManager() : _downloadingPlaylist(EPlatform::Unknown) {}
 
 DownloadManager::~DownloadManager()
 {
-    {
-        std::lock_guard<std::mutex> lock(_trackQueueMutex);
-        _stopping = true;
-    }
-
-    _queueCv.notify_all();
-
+    Stop();
     CleanupThreads();
 }
 
@@ -57,6 +51,10 @@ void DownloadManager::Stop()
         _stopping = true;
         _trackQueue.clear();
     }
+
+    // Abort any in-flight HTTP requests and subprocesses immediately so cancel/quit never hangs
+    NetworkRequest::CancelActiveRequests();
+    ExternalProcess::CancelActiveProcesses();
 
     _queueCv.notify_all();
 }
@@ -120,12 +118,22 @@ bool DownloadManager::RequestDownload(const std::string& url, const std::string&
         try {
             StartDownload(url, directory);
         } catch (const std::exception& e) {
+            if (_stopping || NetworkRequest::IsShuttingDown()) {
+                _downloading = false;
+                _stopping = false;
+                return;
+            }
             Logger::Error("Unhandled exception in StartDownload: " + std::string(e.what()));
             DownloadFailedToStartEvent event;
             event.Reason = "Unexpected error: " + std::string(e.what());
             _events.Send(event);
             _downloading = false;
         } catch (...) {
+            if (_stopping || NetworkRequest::IsShuttingDown()) {
+                _downloading = false;
+                _stopping = false;
+                return;
+            }
             Logger::Error("Unknown unhandled exception in StartDownload");
             DownloadFailedToStartEvent event;
             event.Reason = "An unexpected error occurred while starting the download";
@@ -178,6 +186,16 @@ void DownloadManager::StartDownload(const std::string& url, const std::string& d
 
     // Get the tracks
     ELinkType linkType = platformDownloader->GetLinkType(url);
+    if (_stopping || NetworkRequest::IsShuttingDown()) {
+        DownloadsCancelledEvent event;
+        event.FailedDownloads = 0;
+        event.SuccessfulDownloads = 0;
+        event.OutputFolder = directoryValidated;
+        _events.Send(event);
+        _downloading = false;
+        _stopping = false;
+        return;
+    }
     if (linkType == ELinkType::Unknown) {
         DownloadFailedToStartEvent event;
         event.Reason = "Could not get the link type, please send this link to me so I can add it";
@@ -225,6 +243,17 @@ void DownloadManager::StartDownload(const std::string& url, const std::string& d
             _events.Send(event);
             _downloading = false;
             return;
+    }
+
+    if (_stopping || NetworkRequest::IsShuttingDown()) {
+        DownloadsCancelledEvent event;
+        event.FailedDownloads = 0;
+        event.SuccessfulDownloads = 0;
+        event.OutputFolder = directoryValidated;
+        _events.Send(event);
+        _downloading = false;
+        _stopping = false;
+        return;
     }
 
     if (tracks.size() == 0){
@@ -297,6 +326,11 @@ void DownloadManager::ThreadDownload(const EPlatform& searchPlatform, const std:
         } catch (...) {
             result.Success = false;
             result.FailReason = "Unexpected error: Unknown";
+        }
+
+        if (_stopping || NetworkRequest::IsShuttingDown()) {
+            Logger::Flush();
+            break;
         }
 
         if (result.Success) {
