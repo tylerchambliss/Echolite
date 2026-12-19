@@ -21,12 +21,15 @@ class UpdatesScreenGUI : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(DependencyInfo* selectedDependency READ GetSelectedDependency NOTIFY SelectedDependencyChanged)
+    Q_PROPERTY(QString platformInfo READ GetPlatformInfo CONSTANT)
     SIMPLE_QPROPERTY(bool, allInstalled, AllInstalled, _allInstalled)
     SIMPLE_QPROPERTY(bool, anyUpdateAvailable, AnyUpdateAvailable, _anyUpdateAvailable)
     SIMPLE_QPROPERTY(bool, anyDependencyUpdateAvailable, AnyDependencyUpdateAvailable, _anyDependencyUpdateAvailable)
 
     public:
         explicit UpdatesScreenGUI(QObject* parent = 0);
+
+        QString GetPlatformInfo() const;
 
         Q_INVOKABLE void SelectDependency(const DependencyInfo::EDependency& dependency);
 
@@ -36,7 +39,7 @@ class UpdatesScreenGUI : public QObject
         void CheckForUpdatesButtonClicked();
         void SourceButtonClicked();
     private:
-        void CreateDependency(const DependencyInfo::EDependency& type, const QString& name, const QString& iconSource, std::function<bool()> installedFunction, std::function<bool()> installedOnSystemFunction, std::function<std::string()> getVersionFunction, std::function<bool()> updateAvailableFunction, std::function<std::string()> updateFunction, std::function<std::string()> downloadFunction, std::function<QList<GUIReleaseInfo>(int, int)> getReleasesFunction);
+        DependencyInfo* CreateDependency(const DependencyInfo::EDependency& type, const QString& name, const QString& iconSource, const std::string& cacheSource, std::function<bool()> installedFunction, std::function<bool()> installedOnSystemFunction, std::function<std::string()> getVersionFunction, std::function<bool()> updateAvailableFunction, std::function<std::string(std::function<void(const std::string&)>)> updateFunction, std::function<std::string()> downloadFunction, std::function<QList<GUIReleaseInfo>(int, int)> getReleasesFunction);
 
         void CheckAllDependenciesInstalled();
         void CheckAllDependenciesUpToDate();

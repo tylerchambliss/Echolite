@@ -1,13 +1,17 @@
 #include "UpdatesScreenGUI.h"
 
+#include <QCoreApplication>
+#include <QPointer>
+
 UpdatesScreenGUI::UpdatesScreenGUI(QObject* parent) : QObject(parent)
 {
     qmlRegisterUncreatableType<DependencyInfo>("Echolite.Info.Updates", 1, 0, "DependencyInfo", "Created in c++");
 
-    CreateDependency(
+    DependencyInfo* echoliteInfo = CreateDependency(
         DependencyInfo::EDependency::Echolite,
         "Echolite",
         "qrc:/icons/Icon.svg",
+        VersionManager::REPO_OWNER + "/" + VersionManager::REPO_NAME,
         []() -> bool {
             return true;
         },
@@ -20,15 +24,29 @@ UpdatesScreenGUI::UpdatesScreenGUI(QObject* parent) : QObject(parent)
         []() -> bool {
             return VersionManager::IsUpdateAvailable(true);
         },
-        []() -> std::string {
-            QDesktopServices::openUrl(QUrl("https://github.com/tylerchambliss/Echolite/releases/latest"));
+        [this](std::function<void(const std::string&)> statusCallback) -> std::string {
+            VersionManager::AppUpdateResult result = VersionManager::DownloadAndInstallUpdate(statusCallback);
+            if (!result.Success)
+                return result.Message;
 
-            std::string message = "The latest release has opened in your web browser. Download the app again to update";
-#ifdef _WIN32
-            message += "\n\nIf you are using the installer version, installing it again will automatically update the app";
-#endif
+            if (result.ShouldQuitApp) {
+                Logger::Info(result.Message);
+                Logger::Flush();
+                QMetaObject::invokeMethod(qApp, []() {
+                    QCoreApplication::quit();
+                }, Qt::QueuedConnection);
+                return "";
+            }
 
-            return message;
+            QPointer<DependencyInfo> dep = _dependencies.value(DependencyInfo::EDependency::Echolite, nullptr);
+            if (dep) {
+                QString msg = QString::fromStdString(result.Message);
+                QMetaObject::invokeMethod(dep, [dep, msg]() {
+                    if (dep)
+                        emit dep->updateInfo(msg);
+                }, Qt::QueuedConnection);
+            }
+            return "";
         },
         []() -> std::string {
             return "";
@@ -48,11 +66,13 @@ UpdatesScreenGUI::UpdatesScreenGUI(QObject* parent) : QObject(parent)
             return guiReleases;
         }
     );
+    (void)echoliteInfo;
 
     CreateDependency(
         DependencyInfo::EDependency::Ffmpeg,
         "FFmpeg",
         "qrc:/icons/dependencies/FFmpeg.png",
+        "ffmpeg",
         []() -> bool {
             return Ffmpeg::IsInstalled();
         },
@@ -65,7 +85,8 @@ UpdatesScreenGUI::UpdatesScreenGUI(QObject* parent) : QObject(parent)
         []() -> bool {
             return Ffmpeg::IsUpdateAvailable(true);
         },
-        []() -> std::string {
+        [](std::function<void(const std::string&)> statusCallback) -> std::string {
+            if (statusCallback) statusCallback("Updating FFmpeg...");
             return Ffmpeg::UpdateExecutable();
         },
         []() -> std::string {
@@ -91,6 +112,7 @@ UpdatesScreenGUI::UpdatesScreenGUI(QObject* parent) : QObject(parent)
         DependencyInfo::EDependency::Ytdlp,
         "yt-dlp",
         "qrc:/icons/dependencies/yt-dlp.png",
+        "yt-dlp/yt-dlp",
         []() -> bool {
             return Ytdlp::IsInstalled();
         },
@@ -103,7 +125,8 @@ UpdatesScreenGUI::UpdatesScreenGUI(QObject* parent) : QObject(parent)
         []() -> bool {
             return Ytdlp::IsUpdateAvailable(true);
         },
-        []() -> std::string {
+        [](std::function<void(const std::string&)> statusCallback) -> std::string {
+            if (statusCallback) statusCallback("Updating yt-dlp...");
             return Ytdlp::UpdateExecutable();
         },
         []() -> std::string {
@@ -129,6 +152,7 @@ UpdatesScreenGUI::UpdatesScreenGUI(QObject* parent) : QObject(parent)
         DependencyInfo::EDependency::Quickjs,
         "QuickJs",
         "qrc:/icons/dependencies/quickjs.png", // QuickJs has no icon, this is bellard's github icon
+        "quickjs",
         []() -> bool {
             return JsRuntime::IsInstalled();
         },
@@ -141,7 +165,8 @@ UpdatesScreenGUI::UpdatesScreenGUI(QObject* parent) : QObject(parent)
         []() -> bool {
             return JsRuntime::IsUpdateAvailable(true);
         },
-        []() -> std::string {
+        [](std::function<void(const std::string&)> statusCallback) -> std::string {
+            if (statusCallback) statusCallback("Updating QuickJS...");
             return JsRuntime::UpdateExecutable();
         },
         []() -> std::string {
@@ -169,6 +194,11 @@ UpdatesScreenGUI::UpdatesScreenGUI(QObject* parent) : QObject(parent)
     SelectDependency(DependencyInfo::EDependency::Echolite);
 }
 
+QString UpdatesScreenGUI::GetPlatformInfo() const
+{
+    return QString::fromStdString(VersionManager::GetRuntimePlatformInfo().InstallTypeLabel);
+}
+
 void UpdatesScreenGUI::SelectDependency(const DependencyInfo::EDependency& dependency)
 {
     _selectedDependencyType = dependency;
@@ -185,18 +215,25 @@ DependencyInfo* UpdatesScreenGUI::GetSelectedDependency() const
     return GetDependency(_selectedDependencyType);
 }
 
-void UpdatesScreenGUI::CreateDependency(const DependencyInfo::EDependency& type, const QString& name, const QString& iconSource, std::function<bool()> installedFunction, std::function<bool()> installedOnSystemFunction, std::function<std::string()> getVersionFunction, std::function<bool()> updateAvailableFunction, std::function<std::string()> updateFunction, std::function<std::string()> downloadFunction, std::function<QList<GUIReleaseInfo>(int, int)> getReleasesFunction)
+DependencyInfo* UpdatesScreenGUI::CreateDependency(const DependencyInfo::EDependency& type, const QString& name, const QString& iconSource, const std::string& cacheSource, std::function<bool()> installedFunction, std::function<bool()> installedOnSystemFunction, std::function<std::string()> getVersionFunction, std::function<bool()> updateAvailableFunction, std::function<std::string(std::function<void(const std::string&)>)> updateFunction, std::function<std::string()> downloadFunction, std::function<QList<GUIReleaseInfo>(int, int)> getReleasesFunction)
 {
     DependencyInfo* dependencyInfo = new DependencyInfo(installedFunction, installedOnSystemFunction, getVersionFunction, updateAvailableFunction, updateFunction, downloadFunction, getReleasesFunction, this);
     dependencyInfo->SetType(type);
     dependencyInfo->SetName(name);
     dependencyInfo->SetIconSource(iconSource);
+    dependencyInfo->SetReleasesCacheSource(cacheSource);
     _dependencies.insert(type, dependencyInfo);
 
     connect(dependencyInfo, &DependencyInfo::InstalledChanged, this, &UpdatesScreenGUI::CheckAllDependenciesInstalled);
     connect(dependencyInfo, &DependencyInfo::InstalledChanged, this, &UpdatesScreenGUI::CheckAllDependenciesUpToDate);
     connect(dependencyInfo, &DependencyInfo::InstalledOnSystemChanged, this, &UpdatesScreenGUI::CheckAllDependenciesUpToDate);
     connect(dependencyInfo, &DependencyInfo::UpdateAvailableChanged, this, &UpdatesScreenGUI::CheckAllDependenciesUpToDate);
+
+    // Start update check after name and cache source are initialized to avoid racing the worker thread
+    if (Config::AutoCheckForUpdates)
+        dependencyInfo->CheckForUpdate();
+
+    return dependencyInfo;
 }
 
 void UpdatesScreenGUI::CheckAllDependenciesInstalled()
@@ -238,18 +275,17 @@ void UpdatesScreenGUI::CheckForUpdatesButtonClicked()
 
     if (!info->GetInstalled())
         info->Download();
-
-    if (info->GetUpdateAvailable())
+    else if (info->GetUpdateAvailable())
         info->DownloadUpdate();
     else
-        info->CheckForUpdate();
+        info->CheckForUpdate(true);
 }
 
 void UpdatesScreenGUI::SourceButtonClicked()
 {
     switch (_selectedDependencyType) {
         case DependencyInfo::EDependency::Echolite:
-            QDesktopServices::openUrl(QUrl("https://github.com/tylerchambliss/Echolite"));
+            QDesktopServices::openUrl(QUrl(QString::fromStdString(VersionManager::REPO_URL)));
             break;
         case DependencyInfo::EDependency::Ffmpeg:
             QDesktopServices::openUrl(QUrl("https://ffmpeg.org"));

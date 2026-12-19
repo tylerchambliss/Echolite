@@ -10,6 +10,7 @@ Popup {
     property color colour: "white"
     property int offsetX: 18
     property int offsetY: 18
+    property int maxWidth: 460
     property bool markdownText: true
 
     padding: 8
@@ -25,11 +26,12 @@ Popup {
     }
 
     contentItem: Text {
+        width: implicitWidth > root.maxWidth ? root.maxWidth : implicitWidth
         text: root.text
         color: root.colour
         font: root.font
         textFormat: root.markdownText ? Text.MarkdownText : Text.PlainText
-        wrapMode: Text.WordWrap
+        wrapMode: Text.Wrap
     }
 
     onEnabledChanged: {

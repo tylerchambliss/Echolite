@@ -4,6 +4,7 @@
 #include "Config.h"
 #include "NetworkRequest.h"
 #include "ExternalProcess.h"
+#include "VersionManager.h"
 
 #include <random>
 
@@ -48,23 +49,8 @@ int main(int argc, char** argv)
 {
     Logger::Init();
 
-    std::ostringstream versionSs;
-    versionSs << "Running version " << APP_VERSION << " on ";
-#ifdef IS_ARM_CPU
-    versionSs << "ARM ";
-#else
-    versionSs << "x64 ";
-#endif
-
-#ifdef _WIN32
-    versionSs << "Windows";
-#elif __APPLE__
-    versionSs << "Mac";
-#else
-    versionSs << "Linux";
-#endif
-
-    Logger::Info(versionSs.str());
+    VersionManager::RuntimePlatformInfo platformInfo = VersionManager::GetRuntimePlatformInfo();
+    Logger::Info("Running version " + std::string(APP_VERSION) + " on " + platformInfo.InstallTypeLabel);
 
     std::srand(std::time(NULL));
 

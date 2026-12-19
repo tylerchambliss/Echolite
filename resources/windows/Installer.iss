@@ -5,7 +5,7 @@
 #define MyAppName "Echolite"
 #define MyAppVersion "2.2.2"
 #define MyAppPublisher "William Schack"
-#define MyAppURL "https://echolite.app"
+#define MyAppURL "https://github.com/tylerchambliss/Echolite"
 #define MyAppExeName "Echolite.exe"
 #define DoubleAmp(Value) StringChange(Value, "&", "&&")
 #define EscapeConstArgument(Value) StringChange(StringChange(StringChange(Value, "%", "%25"), ",", "%2c"), "}", "%7d")
@@ -24,7 +24,7 @@ AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
-AppUpdatesURL={#MyAppURL}
+AppUpdatesURL=https://github.com/tylerchambliss/Echolite/releases
 DefaultDirName={autopf}\{#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}
 OutputDir=..\..\build\out

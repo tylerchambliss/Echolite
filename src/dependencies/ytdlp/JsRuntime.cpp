@@ -32,33 +32,34 @@ std::string JsRuntime::DownloadExecutableImpl(std::filesystem::path path)
 
     std::error_code ec;
     if (response.CurlCode != CURLE_OK || !std::filesystem::exists(archivePath, ec)) {
-        std::string curlError = curl_easy_strerror(response.CurlCode);
-        Logger::Warning("Failed to download QuickJS: " + curlError);
-        return "Failed to download with the network error: " + curlError;
+        std::string errSummary = response.GetErrorSummary();
+        Logger::Warning("Failed to download QuickJS from " + url + ": " + errSummary);
+        return "Failed to download QuickJS: " + errSummary;
     }
 
     if (!ArchiveHandler::ExtractFile(archivePath, pathInArchive, path)) {
-        Logger::Warning("Failed to download QuickJS: Failed to extract");
+        Logger::Warning("Failed to download QuickJS: Failed to extract " + pathInArchive + " from " + FileUtils::PathToUtf8(archivePath));
 
         std::filesystem::remove(archivePath, ec);
 
-        return "Failed to extract from the archive";
+        return "Failed to extract " + pathInArchive + " from the QuickJS archive";
     }
 
 #if defined(_WIN32) && !defined(IS_ARM_CPU)
     std::filesystem::path dllPath = path.parent_path() / REQUIRED_DLL_NAME;
     if (!ArchiveHandler::ExtractFile(archivePath, REQUIRED_DLL_NAME, dllPath)) {
-        Logger::Warning("Failed to download QuickJS: Failed to extract the required dll");
+        Logger::Warning("Failed to download QuickJS: Failed to extract " + std::string(REQUIRED_DLL_NAME));
 
         std::filesystem::remove(archivePath, ec);
 
-        return "Failed to extract the required dll";
+        return "Failed to extract required dll (" + std::string(REQUIRED_DLL_NAME) + ") from the QuickJS archive";
     }
 #endif
 
     std::filesystem::remove(archivePath, ec);
+    ec.clear();
     if (!std::filesystem::exists(path, ec)) {
-        return "Failed to download for an unknown reason";
+        return "QuickJS executable was missing after extraction at " + FileUtils::PathToUtf8(path) + (ec ? " (" + ec.message() + ")" : "");
     }
 
 #ifndef _WIN32

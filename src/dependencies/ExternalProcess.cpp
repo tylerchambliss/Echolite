@@ -136,7 +136,10 @@ ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::functi
     HANDLE hReadPipe;
     HANDLE hWritePipe;
     if (!CreatePipe(&hReadPipe, &hWritePipe, &securityAttributes, 0)) {
-        Logger::Warning("Failed to create process pipe");
+        DWORD err = GetLastError();
+        result.Started = false;
+        result.LaunchError = "CreatePipe failed (Win32 error " + std::to_string(err) + ")";
+        Logger::Warning("Failed to create process pipe: " + result.LaunchError);
         return result;
     }
 
@@ -169,18 +172,23 @@ ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::functi
     CloseHandle(hWritePipe);
 
     if (!processStarted) {
+        DWORD err = GetLastError();
         CloseHandle(hReadPipe);
 
-        Logger::Warning("Process not started");
+        result.Started = false;
+        result.LaunchError = "CreateProcessW failed for " + FileUtils::PathToUtf8(_path) + " (Win32 error " + std::to_string(err) + ")";
+        Logger::Warning("Process not started: " + result.LaunchError);
         return result;
     }
 
     std::atomic<bool> killed{false};
+    std::atomic<bool> cancelled{false};
     std::atomic<bool> processFinished{false};
     std::chrono::steady_clock::time_point timeoutDeadline = std::chrono::steady_clock::now() + timeout;
     std::thread timeoutWatchdog([&]() {
         while (!processFinished.load()) {
             if (_shuttingDown.load() || _cancelGeneration.load() != startGen) {
+                cancelled = true;
                 TerminateProcess(processInfo.hProcess, 1);
                 return;
             }
@@ -209,7 +217,7 @@ ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::functi
             std::string line = lineBuffer.substr(0, newLinePos);
             lineBuffer.erase(0, newLinePos + 1);
 
-            if (!line.empty() && lineBuffer[0] == '\n')
+            if (!lineBuffer.empty() && lineBuffer[0] == '\n')
                 lineBuffer = lineBuffer.substr(1);
 
             if (line.empty())
@@ -231,6 +239,10 @@ ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::functi
     WaitForSingleObject(processInfo.hProcess, INFINITE);
     processFinished.store(true);
 
+    DWORD exitCode = 0;
+    if (GetExitCodeProcess(processInfo.hProcess, &exitCode))
+        result.ExitCode = static_cast<int>(exitCode);
+
     if (timeoutWatchdog.joinable())
         timeoutWatchdog.join();
 
@@ -239,6 +251,7 @@ ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::functi
     CloseHandle(processInfo.hThread);
 
     result.TimedOut = killed;
+    result.Cancelled = cancelled;
     result.Output = output;
     return result;
 #else
@@ -254,13 +267,19 @@ ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::functi
 
     int pipeFd[2];
     if (pipe(pipeFd) != 0) {
-        perror("Failed to open process");
+        int err = errno;
+        result.Started = false;
+        result.LaunchError = "pipe() failed: " + std::string(strerror(err)) + " (errno=" + std::to_string(err) + ")";
+        Logger::Warning("Failed to open process pipe: " + result.LaunchError);
         return result;
     }
 
     pid_t pid = fork();
     if (pid < 0) {
-        perror("Fork failed");
+        int err = errno;
+        result.Started = false;
+        result.LaunchError = "fork() failed: " + std::string(strerror(err)) + " (errno=" + std::to_string(err) + ")";
+        Logger::Warning("Failed to fork process: " + result.LaunchError);
         close(pipeFd[0]);
         close(pipeFd[1]);
         return result;
@@ -270,8 +289,10 @@ ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::functi
         setpgid(0, 0);
 
         int devNull = open("/dev/null", O_RDONLY);
-        dup2(devNull, STDIN_FILENO);
-        close(devNull);
+        if (devNull >= 0) {
+            dup2(devNull, STDIN_FILENO);
+            close(devNull);
+        }
 
         dup2(pipeFd[1], STDOUT_FILENO);
         dup2(pipeFd[1], STDERR_FILENO);
@@ -286,6 +307,10 @@ ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::functi
             execv("/bin/sh", argv.data());
         }
 
+        int execErr = errno;
+        std::string errMsg = "[Echolite execv failed] " + pathStr + ": " + std::string(strerror(execErr)) + " (errno=" + std::to_string(execErr) + ")\n";
+        ssize_t ignored = write(STDERR_FILENO, errMsg.data(), errMsg.size());
+        (void)ignored;
         _exit(127);
     }
     close(pipeFd[1]);
@@ -349,7 +374,7 @@ ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::functi
             std::string line = lineBuffer.substr(0, newLinePos);
             lineBuffer.erase(0, newLinePos + 1);
 
-            if (!line.empty() && lineBuffer[0] == '\n')
+            if (!lineBuffer.empty() && lineBuffer[0] == '\n')
                 lineBuffer = lineBuffer.substr(1);
 
             if (line.empty())
@@ -373,9 +398,29 @@ ExternalProcessResult ExternalProcess::Execute(const int& timeoutMs, std::functi
     }
 
     close(pipeFd[0]);
-    waitpid(pid, nullptr, 0);
+    int waitStatus = 0;
+    if (waitpid(pid, &waitStatus, 0) >= 0) {
+        if (WIFEXITED(waitStatus)) {
+            result.ExitCode = WEXITSTATUS(waitStatus);
+        } else if (WIFSIGNALED(waitStatus)) {
+            result.TermSignal = WTERMSIG(waitStatus);
+            result.ExitCode = 128 + result.TermSignal;
+        }
+    }
+
+    const std::string execFailPrefix = "[Echolite execv failed] ";
+    size_t execFailPos = output.find(execFailPrefix);
+    if (execFailPos != std::string::npos) {
+        result.Started = false;
+        size_t lineEnd = output.find_first_of("\r\n", execFailPos);
+        size_t start = execFailPos + execFailPrefix.size();
+        result.LaunchError = (lineEnd == std::string::npos)
+            ? output.substr(start)
+            : output.substr(start, lineEnd - start);
+    }
 
     result.TimedOut = killed;
+    result.Cancelled = cancelled;
     result.Output = output;
     return result;
 #endif

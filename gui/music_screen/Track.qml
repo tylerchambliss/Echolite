@@ -15,6 +15,63 @@ Rectangle {
     Accessible.role: Accessible.ListItem
     Accessible.name: "Track " + root.trackData.trackNumber + ": " + root.trackData.name + (root.trackData.artistNames !== "" ? " by " + root.trackData.artistNames : "") + ", " + Math.round(root.trackData.progress * 100) + " percent, " + root.trackData.status
 
+    Component {
+        id: errorDialogComponent
+        CustomMessageDialog {
+            id: errDialog
+            textAlignment: Text.AlignLeft
+            standardButtons: Dialog.Ok
+
+            property string copyText: ""
+
+            footer: RowLayout {
+                height: 50
+                spacing: 10
+
+                CustomButton {
+                    Layout.fillHeight: true
+                    text: "Copy Error"
+                    backgroundColour: "#6E5A7A"
+                    onClicked: _manager.music.CopyToClipboard(errDialog.copyText)
+                    Accessible.name: "Copy Error Details"
+                }
+
+                CustomButton {
+                    Layout.fillHeight: true
+                    text: "Open Logs Folder"
+                    backgroundColour: "#6E5A7A"
+                    onClicked: _manager.music.OpenLogsFolder()
+                    Accessible.name: "Open Logs Folder"
+                }
+
+                Item { Layout.fillWidth: true }
+
+                CustomButton {
+                    Layout.fillHeight: true
+                    text: "OK"
+                    backgroundColour: "#A16583"
+                    onClicked: errDialog.accept()
+                    Accessible.name: "OK"
+                }
+            }
+        }
+    }
+
+    function openErrorDialog() {
+        if (!root.trackData.failed)
+            return
+
+        const details = root.trackData.name +
+            (root.trackData.artistNames !== "" ? (" — " + root.trackData.artistNames) : "") +
+            "\n\n" + root.trackData.errorDetails
+        const dialog = errorDialogComponent.createObject(root, {
+            title: "Download Failed",
+            text: details,
+            copyText: details
+        })
+        dialog.open()
+    }
+
     // Progress Gradient
     Rectangle {
         width: parent.width * root.trackData.progress
@@ -211,17 +268,38 @@ Rectangle {
 
         // Download Status
         Item {
+            id: statusItem
             width: parent.width * root.columnWidths.downloadStatus
             height: parent.height
+            activeFocusOnTab: root.trackData.failed
+
+            Keys.onReturnPressed: root.openErrorDialog()
+            Keys.onEnterPressed: root.openErrorDialog()
+            Keys.onSpacePressed: root.openErrorDialog()
+
             Text {
                 width: parent.width
                 anchors.verticalCenter: parent.verticalCenter
                 rightPadding: 20
 
                 text: root.trackData.status
-                color: "white"
+                color: root.trackData.failed ? "#ff9e9e" : "white"
                 font.pixelSize: 14
                 elide: Text.ElideRight
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                enabled: root.trackData.failed
+                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: root.openErrorDialog()
+            }
+
+            HoverTooltip {
+                enabled: root.trackData.failed
+                markdownText: false
+                maxWidth: 500
+                text: root.trackData.errorDetails + "\n\n(Click for full details & copy)"
             }
         }
     }

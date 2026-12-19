@@ -56,6 +56,29 @@ QString TrackUI::GetStatus() const
     return _status;
 }
 
+bool TrackUI::GetFailed() const
+{
+    return _failed;
+}
+
+QString TrackUI::GetErrorDetails() const
+{
+    return _errorDetails;
+}
+
+void TrackUI::SetError(const std::string& details)
+{
+    QString qDetails = QString::fromStdString(details);
+    if (!_failed) {
+        _failed = true;
+        emit FailedChanged();
+    }
+    if (qDetails != _errorDetails) {
+        _errorDetails = qDetails;
+        emit ErrorDetailsChanged();
+    }
+}
+
 void TrackUI::SetCoverArtUrl(const std::filesystem::path& path)
 {
     QString pathString = QString::fromStdString(FileUtils::PathToUtf8(path));

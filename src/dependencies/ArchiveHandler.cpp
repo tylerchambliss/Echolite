@@ -61,9 +61,14 @@ bool ArchiveHandler::ExtractEntries(const std::filesystem::path& archivePath, co
     archive_write_disk_set_options(ext, flags);
     archive_write_disk_set_standard_lookup(ext);
     
+    auto safeArchiveErr = [](struct archive* arch) -> std::string {
+        const char* err = archive_error_string(arch);
+        return err ? std::string(err) : "no error details from libarchive";
+    };
+
     bool failed = false;
     if ((r = archive_read_open_filename(a, FileUtils::PathToUtf8(archivePath).c_str(), 10240))) {
-        Logger::Warning("Archive Read Failed: " + std::string(archive_error_string(a)));
+        Logger::Warning("Archive Read Failed: " + safeArchiveErr(a));
         failed = true;
     }
     
@@ -72,7 +77,7 @@ bool ArchiveHandler::ExtractEntries(const std::filesystem::path& archivePath, co
         if (r == ARCHIVE_EOF)
             break;
         if (r < ARCHIVE_OK) {
-            Logger::Warning("Archive Read Next Header Failed: " + std::string(archive_error_string(a)));
+            Logger::Warning("Archive Read Next Header Failed: " + safeArchiveErr(a));
             failed = true;
             break;
         }
@@ -89,12 +94,12 @@ bool ArchiveHandler::ExtractEntries(const std::filesystem::path& archivePath, co
 
         r = archive_write_header(ext, entry);
         if (r < ARCHIVE_OK) {
-            Logger::Warning("Archive Write Header Failed: " + std::string(archive_error_string(ext)));
+            Logger::Warning("Archive Write Header Failed: " + safeArchiveErr(ext));
             failed = true;
         } else if (archive_entry_size(entry) > 0) {
             r = CopyData(a, ext);
             if (r < ARCHIVE_OK) {
-                Logger::Warning("Archive Write Header Failed: " + std::string(archive_error_string(ext)));
+                Logger::Warning("Archive Copy Data Failed: " + safeArchiveErr(ext));
                 failed = true;
                 break;
             }
@@ -102,7 +107,7 @@ bool ArchiveHandler::ExtractEntries(const std::filesystem::path& archivePath, co
 
         r = archive_write_finish_entry(ext);
         if (r < ARCHIVE_OK) {
-            Logger::Warning("Archive Write Finish Failed: " + std::string(archive_error_string(ext)));
+            Logger::Warning("Archive Write Finish Failed: " + safeArchiveErr(ext));
             failed = true;
         }
 

@@ -64,22 +64,23 @@ std::string Ffmpeg::DownloadExecutableImpl(std::filesystem::path path)
 
     std::error_code ec;
     if (response.CurlCode != CURLE_OK || !std::filesystem::exists(archivePath, ec)) {
-        std::string curlError = curl_easy_strerror(response.CurlCode);
-        Logger::Warning("Failed to download FFmpeg: " + curlError);
-        return "Failed to download with the network error: " + curlError;
+        std::string errSummary = response.GetErrorSummary();
+        Logger::Warning("Failed to download FFmpeg from " + url + ": " + errSummary);
+        return "Failed to download FFmpeg: " + errSummary;
     }
 
     if (!ArchiveHandler::ExtractFile(archivePath, pathInArchive, path)) {
-        Logger::Warning("Failed to download FFmpeg: Failed to extract the archive");
+        Logger::Warning("Failed to download FFmpeg: Failed to extract " + pathInArchive + " from " + FileUtils::PathToUtf8(archivePath));
         
         std::filesystem::remove(archivePath, ec);
         
-        return "Failed to extract from the archive";
+        return "Failed to extract " + pathInArchive + " from the FFmpeg archive";
     }
 
     std::filesystem::remove(archivePath, ec);
+    ec.clear();
     if (!std::filesystem::exists(path, ec)) {
-        return "Failed to download for an unknown reason";
+        return "FFmpeg executable was missing after extraction at " + FileUtils::PathToUtf8(path) + (ec ? " (" + ec.message() + ")" : "");
     }
 
 #ifndef _WIN32
@@ -323,14 +324,17 @@ FfmpegAudioDetails Ffmpeg::GetAudioDetails(const std::filesystem::path& filePath
     return details;
 }
 
-std::filesystem::path Ffmpeg::Convert(const std::filesystem::path& filePath, const EExtension& newExtension, const bool& deleteOriginal, std::function<void(float)> progressCallback)
+std::filesystem::path Ffmpeg::Convert(const std::filesystem::path& filePath, const EExtension& newExtension, const bool& deleteOriginal, std::function<void(float)> progressCallback, std::string* errorOut)
 {
     std::error_code ec;
-    if (!std::filesystem::exists(filePath, ec))
+    if (!std::filesystem::exists(filePath, ec)) {
+        if (errorOut) *errorOut = "Input audio file does not exist: " + FileUtils::PathToUtf8(filePath);
         return "";
+    }
 
     if (GetPath().empty()) {
         Logger::Warning("FFmpeg is not installed, cannot convert " + FileUtils::PathToUtf8(filePath));
+        if (errorOut) *errorOut = "FFmpeg is not installed";
         return "";
     }
 
@@ -340,7 +344,7 @@ std::filesystem::path Ffmpeg::Convert(const std::filesystem::path& filePath, con
     std::filesystem::path newPath = filePath;
     newPath.replace_extension(targetCodec->GetString());
 
-    if (std::filesystem::exists(newPath))
+    if (std::filesystem::exists(newPath, ec))
         return newPath;
 
     // Convert
@@ -364,11 +368,42 @@ std::filesystem::path Ffmpeg::Convert(const std::filesystem::path& filePath, con
 
     args.push_back(FileUtils::PathToUtf8(newPath));
 
-    Execute(audioDetails, args, progressCallback);
+    ExternalProcessResult execRes = Execute(audioDetails, args, progressCallback);
 
     ec.clear();
     if (!std::filesystem::exists(newPath, ec) || std::filesystem::file_size(newPath, ec) == 0) {
-        Logger::Warning("FFmpeg failed to convert " + FileUtils::PathToUtf8(filePath) + " to " + FileUtils::PathToUtf8(newPath));
+        std::string reason = execRes.GetStatusSummary();
+        if (execRes.TermSignal == 9) {
+#ifdef __APPLE__
+            reason += " (macOS may have blocked FFmpeg — try running: xattr -cr /Applications/Echolite.app)";
+#endif
+        }
+        // Extract last non-empty progress-unrelated diagnostic line
+        std::vector<std::string> lines = StringUtils::Split(execRes.Output, "\n");
+        std::string lastLine;
+        for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
+            std::string trimmed = *it;
+            while (!trimmed.empty() && (trimmed.back() == '\r' || trimmed.back() == ' '))
+                trimmed.pop_back();
+            if (trimmed.empty())
+                continue;
+            if (StringUtils::StartsWith(trimmed, "frame=") || StringUtils::StartsWith(trimmed, "size=") ||
+                StringUtils::StartsWith(trimmed, "out_time") || StringUtils::StartsWith(trimmed, "bitrate=") ||
+                StringUtils::StartsWith(trimmed, "total_size=") || StringUtils::StartsWith(trimmed, "dup_frames=") ||
+                StringUtils::StartsWith(trimmed, "drop_frames=") || StringUtils::StartsWith(trimmed, "speed=") ||
+                StringUtils::StartsWith(trimmed, "progress=")) {
+                continue;
+            }
+            lastLine = trimmed;
+            break;
+        }
+        if (!lastLine.empty())
+            reason += ": " + lastLine;
+
+        Logger::Warning("FFmpeg failed to convert " + FileUtils::PathToUtf8(filePath) + " to " + FileUtils::PathToUtf8(newPath) +
+            " (" + reason + ")\nOutput:\n" + execRes.Output);
+        if (errorOut) *errorOut = reason;
+
         std::error_code cleanupEc;
         std::filesystem::remove(newPath, cleanupEc);
         return "";
@@ -515,12 +550,15 @@ bool Ffmpeg::SetBitrate(const std::filesystem::path& filePath, const unsigned in
     return true;
 }
 
-std::string Ffmpeg::Execute(const FfmpegAudioDetails& audioDetails, const std::vector<std::string>& args, const std::function<void(float)>& progressCallback)
+ExternalProcessResult Ffmpeg::Execute(const FfmpegAudioDetails& audioDetails, const std::vector<std::string>& args, const std::function<void(float)>& progressCallback)
 {
     std::filesystem::path ffmpegPath = GetPath();
     if (ffmpegPath.empty()) {
         Logger::Warning("FFmpeg is not installed...");
-        return "";
+        ExternalProcessResult res;
+        res.Started = false;
+        res.LaunchError = "FFmpeg is not installed";
+        return res;
     }
 
     // Get the progress
@@ -546,5 +584,5 @@ std::string Ffmpeg::Execute(const FfmpegAudioDetails& audioDetails, const std::v
         process.AddArgument(arg);
 
     // Execute command
-    return process.Execute(0, newLineCallback).Output;
+    return process.Execute(0, newLineCallback);
 }

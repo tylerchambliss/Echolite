@@ -122,6 +122,15 @@ ToggleButton {
             dialog.open()
         }
 
+        function onUpdateInfo(message) {
+            const dialog = messageDialogComponent.createObject(root, {
+                title: root.info.name + " Update",
+                text: message,
+                standardButtons: Dialog.Ok
+            })
+            dialog.open()
+        }
+
         function onDownloadError(error) {
             const dialog = messageDialogComponent.createObject(root, {
                 title: "Failed To Download " + root.info.name,

@@ -1,6 +1,11 @@
 #include "MusicScreenGUI.h"
+#include "Logger.h"
 
+#include <QClipboard>
+#include <QDesktopServices>
+#include <QGuiApplication>
 #include <QPointer>
+#include <QUrl>
 
 MusicScreenGUI::MusicScreenGUI(QObject* parent) : QObject(parent)
 {
@@ -83,6 +88,19 @@ void MusicScreenGUI::OnDownloadRequested(const std::string& link, const std::str
 void MusicScreenGUI::Shutdown()
 {
     _downloader.Stop();
+}
+
+void MusicScreenGUI::CopyToClipboard(const QString& text)
+{
+    if (QClipboard* clipboard = QGuiApplication::clipboard())
+        clipboard->setText(text);
+}
+
+void MusicScreenGUI::OpenLogsFolder()
+{
+    std::filesystem::path logsDir = Logger::GetLogsDir();
+    if (!logsDir.empty())
+        QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(FileUtils::PathToUtf8(logsDir))));
 }
 
 void MusicScreenGUI::DownloadButtonClicked()
@@ -575,6 +593,7 @@ void MusicScreenGUI::CheckDownloadEvents()
                 if (it != _tracksFromId.end() && it->second != nullptr) {
                     it->second->SetProgress(1.0);
                     it->second->SetStatus("Failed: " + e.Reason);
+                    it->second->SetError(e.Reason);
                 }
 
                 auto stIt = _trackStates.find(e.TrackUniqueId);

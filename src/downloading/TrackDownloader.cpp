@@ -12,7 +12,7 @@ DownloadResult TrackDownloader::DownloadTrack(const TrackData& track, const EPla
 
     std::string directoryValidated = FileUtils::ValidateDirectory(directory);
     if (!std::filesystem::exists(FileUtils::PathFromUtf8(directoryValidated))) {
-        result.FailReason = "Target directory does not exist";
+        result.FailReason = "Target directory does not exist: " + directoryValidated;
         return result;
     }
 
@@ -112,8 +112,9 @@ DownloadResult TrackDownloader::DownloadTrack(const TrackData& track, const EPla
 
         std::unique_ptr<IPlatformSearcher> searcher = PlatformFactory::CreateSearcher(searchPlatform);
         if (searcher == nullptr) {
-            Logger::Warning(track.GetUniqueId() + ": Searcher not implemented for the platform (" + std::to_string((int)searchPlatform) + ")");
-            result.FailReason = "Searcher not implemented for the platform: " + std::to_string((int)searchPlatform);
+            std::string platformName = PlatformUtils::GetPlatformString(searchPlatform);
+            Logger::Warning(track.GetUniqueId() + ": Searcher not implemented for platform " + platformName);
+            result.FailReason = "Searcher not implemented for platform: " + platformName;
             return result;
         }
 
@@ -122,11 +123,12 @@ DownloadResult TrackDownloader::DownloadTrack(const TrackData& track, const EPla
         });
 
         if (searchResult.Data.Platform == EPlatform::Unknown) {
-            Logger::Info(track.GetUniqueId() + ": Could not find the track");
+            std::string platformName = PlatformUtils::GetPlatformString(searchPlatform);
+            Logger::Info(track.GetUniqueId() + ": Could not find the track on " + platformName);
 
             // TODO: let the user input a platform url to download in this case
 
-            result.FailReason = "Track cannot be found on the search platform (" + std::to_string((int)searchPlatform) + ")";
+            result.FailReason = "Could not find a matching track on " + platformName + " for \"" + track.Name + "\"";
             return result;
         }
 
@@ -175,17 +177,21 @@ DownloadResult TrackDownloader::DownloadTrack(const TrackData& track, const EPla
     // Check if downloaded codec is different to the target, if so, convert it
     Logger::Info(track.GetUniqueId() + ": Converting");
 
-    std::unique_ptr<ICodec> downloadedCodec = CodecFactory::Create(tempDownloadPath.extension().string());
+    std::string downloadedExt = tempDownloadPath.extension().string();
+    std::unique_ptr<ICodec> downloadedCodec = CodecFactory::Create(downloadedExt);
     if (downloadedCodec == nullptr) {
-        result.FailReason = "Could not create the codec (" + std::to_string((int)Config::CodecExtension) + "), please inform me of this error";
+        result.FailReason = "Unsupported downloaded audio format \"" + (downloadedExt.empty() ? "(none)" : downloadedExt) + "\" (file: " + FileUtils::PathToUtf8(tempDownloadPath) + ")";
         return result;
     }
 
     if (targetCodec->GetExtension() != downloadedCodec->GetExtension()) {
-        tempDownloadPath = Ffmpeg::Convert(tempDownloadPath, targetCodec->GetExtension());
+        std::string ffmpegError;
+        tempDownloadPath = Ffmpeg::Convert(tempDownloadPath, targetCodec->GetExtension(), true, nullptr, &ffmpegError);
         std::error_code convertEc;
         if (tempDownloadPath.empty() || !std::filesystem::exists(tempDownloadPath, convertEc)) {
-            result.FailReason = "Failed to convert track with FFmpeg (check Info > Updates to verify FFmpeg)";
+            result.FailReason = ffmpegError.empty()
+                ? "Failed to convert track with FFmpeg (check Info > Updates to verify FFmpeg)"
+                : ("FFmpeg conversion failed: " + ffmpegError);
             return result;
         }
     }
@@ -307,9 +313,12 @@ DownloadResult TrackDownloader::DownloadTrack(const TrackData& track, const EPla
         }
     }
 
-    bool fileMoved = FileUtils::MoveFile(tempDownloadPath, targetDownloadPath);
+    std::string moveError;
+    bool fileMoved = FileUtils::MoveFile(tempDownloadPath, targetDownloadPath, &moveError);
     if (!fileMoved) {
-        result.FailReason = "Could not move the file from the temporary folder";
+        result.FailReason = moveError.empty()
+            ? ("Could not move file to " + FileUtils::PathToUtf8(targetDownloadPath))
+            : moveError;
         return result;
     }
 

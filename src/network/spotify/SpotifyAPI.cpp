@@ -20,8 +20,15 @@ nlohmann::json SpotifyAPI::GetPageJson(const std::string& endpoint, const std::s
     // Get page
     NetworkRequest request = GetRequest(endpoint, id);
     NetworkResponse response = request.Get();
+    if (response.CurlCode != CURLE_OK || response.HTTPCode < 200 || response.HTTPCode >= 300) {
+        Logger::Warning("SpotifyAPI GetPageJson failed for " + endpoint + "/" + id + ": " + response.GetErrorSummary());
+        return nlohmann::json::object();
+    }
     std::string responseHtml = response.Body;
-    if (responseHtml.empty()) return nlohmann::json::object();
+    if (responseHtml.empty()) {
+        Logger::Warning("SpotifyAPI GetPageJson returned empty body for " + endpoint + "/" + id + " (HTTP " + std::to_string(response.HTTPCode) + ")");
+        return nlohmann::json::object();
+    }
 
     // Get json
     HtmlParser parser(responseHtml);

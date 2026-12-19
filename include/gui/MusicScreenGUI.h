@@ -62,6 +62,9 @@ class MusicScreenGUI : public QObject
         QString GetPlayPauseButtonIcon() const;
 
         void Shutdown();
+
+        Q_INVOKABLE void CopyToClipboard(const QString& text);
+        Q_INVOKABLE void OpenLogsFolder();
     public slots:
         void DownloadButtonClicked();
         void PlayPauseButtonClicked();

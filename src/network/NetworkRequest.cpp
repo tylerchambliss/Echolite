@@ -57,8 +57,8 @@ NetworkResponse NetworkRequest::Get()
     }
 
     struct curl_slist* headerList = nullptr;
-    uint64_t startGen = _cancelGeneration.load();
-    CURL* curl = InitCurl(headerList, startGen);
+    TransferContext transferCtx{ _cancelGeneration.load(), nullptr };
+    CURL* curl = InitCurl(headerList, transferCtx);
     if (curl == nullptr) {
         response.CurlCode = CURLE_FAILED_INIT;
         return response;
@@ -78,8 +78,8 @@ NetworkResponse NetworkRequest::Post(const std::string& postData)
     }
 
     struct curl_slist* headerList = nullptr;
-    uint64_t startGen = _cancelGeneration.load();
-    CURL* curl = InitCurl(headerList, startGen);
+    TransferContext transferCtx{ _cancelGeneration.load(), nullptr };
+    CURL* curl = InitCurl(headerList, transferCtx);
     if (curl == nullptr) {
         response.CurlCode = CURLE_FAILED_INIT;
         return response;
@@ -108,7 +108,7 @@ NetworkResponse NetworkRequest::Post(nlohmann::json postData)
     return Post(postData.dump());
 }
 
-NetworkResponse NetworkRequest::DownloadToFile(const std::filesystem::path& filePath)
+NetworkResponse NetworkRequest::DownloadToFile(const std::filesystem::path& filePath, ProgressCallback progressCallback)
 {
     NetworkResponse response;
     if (IsShuttingDown()) {
@@ -117,8 +117,8 @@ NetworkResponse NetworkRequest::DownloadToFile(const std::filesystem::path& file
     }
 
     struct curl_slist* headerList = nullptr;
-    uint64_t startGen = _cancelGeneration.load();
-    CURL* curl = InitCurl(headerList, startGen);
+    TransferContext transferCtx{ _cancelGeneration.load(), std::move(progressCallback) };
+    CURL* curl = InitCurl(headerList, transferCtx);
     if (curl == nullptr) {
         response.CurlCode = CURLE_FAILED_INIT;
         return response;
@@ -128,9 +128,12 @@ NetworkResponse NetworkRequest::DownloadToFile(const std::filesystem::path& file
     if (!file.is_open()) {
         CleanupCurl(curl, headerList);
         response.CurlCode = CURLE_WRITE_ERROR;
+        response.CurlError = "Could not open file for writing: " + FileUtils::PathToUtf8(filePath);
         return response;
     }
 
+    char errorBuffer[CURL_ERROR_SIZE] = { 0 };
+    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errorBuffer);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &CurlWriteFileFunction);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &file);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
@@ -140,6 +143,8 @@ NetworkResponse NetworkRequest::DownloadToFile(const std::filesystem::path& file
 
     response.CurlCode = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.HTTPCode);
+    if (response.CurlCode != CURLE_OK && errorBuffer[0] != '\0')
+        response.CurlError = errorBuffer;
 
     file.close();
     CleanupCurl(curl, headerList);
@@ -153,7 +158,7 @@ NetworkResponse NetworkRequest::DownloadToFile(const std::filesystem::path& file
     return response;
 }
 
-CURL* NetworkRequest::InitCurl(struct curl_slist*& outHeaders, uint64_t& cancelGenSnapshot)
+CURL* NetworkRequest::InitCurl(struct curl_slist*& outHeaders, TransferContext& transferCtx)
 {
     if (_globalHandler.GlobalInit != CURLcode::CURLE_OK)
         return nullptr;
@@ -178,10 +183,10 @@ CURL* NetworkRequest::InitCurl(struct curl_slist*& outHeaders, uint64_t& cancelG
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
 
-    // Enable cooperative cancellation on shutdown or playlist cancel
+    // Enable cooperative cancellation on shutdown or playlist cancel and optional progress reporting
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, &CurlProgressCallback);
-    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &cancelGenSnapshot);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &transferCtx);
 
     if (!_cookiePath.empty())
         curl_easy_setopt(curl, CURLOPT_COOKIEFILE, _cookiePath.c_str());
@@ -192,7 +197,9 @@ CURL* NetworkRequest::InitCurl(struct curl_slist*& outHeaders, uint64_t& cancelG
 NetworkResponse NetworkRequest::SendRequest(CURL* curl)
 {
     NetworkResponse response;
+    char errorBuffer[CURL_ERROR_SIZE] = { 0 };
 
+    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errorBuffer);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &CurlWriteFunction);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response.Body);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
@@ -200,6 +207,8 @@ NetworkResponse NetworkRequest::SendRequest(CURL* curl)
 
     response.CurlCode = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.HTTPCode);
+    if (response.CurlCode != CURLE_OK && errorBuffer[0] != '\0')
+        response.CurlError = errorBuffer;
 
     return response;
 }
@@ -228,15 +237,20 @@ size_t NetworkRequest::CurlWriteFileFunction(void* data, size_t size, size_t nme
     return file->good() ? totalSize : 0;
 }
 
-int NetworkRequest::CurlProgressCallback(void* clientp, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
+int NetworkRequest::CurlProgressCallback(void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t, curl_off_t)
 {
     if (_shuttingDown.load())
         return 1;
 
     if (clientp != nullptr) {
-        const uint64_t* startGen = static_cast<const uint64_t*>(clientp);
-        if (_cancelGeneration.load() != *startGen)
+        const TransferContext* ctx = static_cast<const TransferContext*>(clientp);
+        if (_cancelGeneration.load() != ctx->CancelGenSnapshot)
             return 1;
+
+        if (ctx->OnProgress && dlnow >= 0) {
+            uint64_t total = dltotal > 0 ? static_cast<uint64_t>(dltotal) : 0;
+            ctx->OnProgress(static_cast<uint64_t>(dlnow), total);
+        }
     }
 
     return 0;

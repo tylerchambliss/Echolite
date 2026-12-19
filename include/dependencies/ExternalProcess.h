@@ -20,6 +20,7 @@
 #else
 #include <sys/wait.h>
 #include <cerrno>
+#include <cstring>
 #include <poll.h>
 #include <unistd.h>
 #include <signal.h>

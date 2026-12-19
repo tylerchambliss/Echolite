@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 #include <memory>
@@ -29,10 +30,12 @@ class NetworkRequest
         void SetHeader(const std::string& header, const std::string& value);
         void SetCookiePath(const std::string& path);
 
+        using ProgressCallback = std::function<void(uint64_t downloaded, uint64_t total)>;
+
         NetworkResponse Get();
         NetworkResponse Post(const std::string& postData);
         NetworkResponse Post(nlohmann::json postData);
-        NetworkResponse DownloadToFile(const std::filesystem::path& filePath);
+        NetworkResponse DownloadToFile(const std::filesystem::path& filePath, ProgressCallback progressCallback = nullptr);
     public:
         std::string Url = "";
     private:
@@ -42,8 +45,13 @@ class NetworkRequest
             ~CurlGlobalHandler() { curl_global_cleanup(); }
             CURLcode GlobalInit;
         };
+        struct TransferContext
+        {
+            uint64_t CancelGenSnapshot = 0;
+            ProgressCallback OnProgress = nullptr;
+        };
     private:
-        CURL* InitCurl(struct curl_slist*& outHeaders, uint64_t& cancelGenSnapshot);
+        CURL* InitCurl(struct curl_slist*& outHeaders, TransferContext& transferCtx);
         NetworkResponse SendRequest(CURL* curl);
         void CleanupCurl(CURL* curl, struct curl_slist* headers);
 

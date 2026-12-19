@@ -21,13 +21,13 @@ ColumnLayout {
             return "Download"
 
         if (selectedDependency.updating)
-            return "Downloading Update..."
+            return selectedDependency.statusDetail !== "" ? selectedDependency.statusDetail : "Downloading Update..."
 
         if (selectedDependency.checkingForUpdates)
             return "Checking for Updates..."
 
         if (selectedDependency.updateAvailable)
-            return "Download Update"
+            return root.selectedDependency.type === DependencyInfo.Echolite ? "Download & Install Update" : "Download Update"
 
         return "Check for Updates"
     }
@@ -78,7 +78,13 @@ ColumnLayout {
             }
 
             Text {
-                text: root.selectedDependency.installed ? root.selectedDependency.version : "Not Installed!"
+                text: {
+                    if (!root.selectedDependency.installed)
+                        return "Not Installed!"
+                    if (root.selectedDependency.type === DependencyInfo.Echolite)
+                        return root.selectedDependency.version + "  —  " + _manager.info.updates.platformInfo
+                    return root.selectedDependency.version
+                }
                 color: root.selectedDependency.installed ? "white" : "#ff7e80"
                 font.pixelSize: 16
                 font.italic: true

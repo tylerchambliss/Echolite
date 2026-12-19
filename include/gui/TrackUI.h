@@ -28,6 +28,8 @@ class TrackUI : public QObject
     Q_PROPERTY(QList<GUISourceInfo> sources READ GetSources NOTIFY SourcesChanged)
     Q_PROPERTY(float progress READ GetProgress NOTIFY ProgressChanged)
     Q_PROPERTY(QString status READ GetStatus NOTIFY StatusChanged)
+    Q_PROPERTY(bool failed READ GetFailed NOTIFY FailedChanged)
+    Q_PROPERTY(QString errorDetails READ GetErrorDetails NOTIFY ErrorDetailsChanged)
 
     public:
         explicit TrackUI(const TrackData& data, QObject* parent = nullptr);
@@ -42,6 +44,8 @@ class TrackUI : public QObject
 
         float GetProgress() const;
         QString GetStatus() const;
+        bool GetFailed() const;
+        QString GetErrorDetails() const;
 
         void SetCoverArtUrl(const std::filesystem::path& path);
         void FindCoverArtUrl();
@@ -51,6 +55,7 @@ class TrackUI : public QObject
 
         void SetProgress(const float& progress);
         void SetStatus(const std::string& status);
+        void SetError(const std::string& details);
     private:
         TrackData _data;
         QString _coverArtUrl = "";
@@ -58,11 +63,15 @@ class TrackUI : public QObject
 
         float _progress = 0.0f;
         QString _status = "Queued For Download...";
+        bool _failed = false;
+        QString _errorDetails = "";
     signals:
         void CoverArtUrlChanged();
         void SourcesChanged();
         void ProgressChanged();
         void StatusChanged();
+        void FailedChanged();
+        void ErrorDetailsChanged();
 };
 
 #endif

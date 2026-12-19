@@ -26,7 +26,7 @@ class Ffmpeg : public Dependency<Ffmpeg>
     public:
         static FfmpegAudioDetails GetAudioDetails(const std::filesystem::path& filePath, const bool& getVolumeDetails = true);
 
-        static std::filesystem::path Convert(const std::filesystem::path& currentPath, const EExtension& newExtension, const bool& deleteOriginal = true, std::function<void(float)> progressCallback = nullptr);
+        static std::filesystem::path Convert(const std::filesystem::path& currentPath, const EExtension& newExtension, const bool& deleteOriginal = true, std::function<void(float)> progressCallback = nullptr, std::string* errorOut = nullptr);
 
         static bool Normalise(const std::filesystem::path& filePath, const std::function<float(const FfmpegAudioDetails&)>& gainFunction, std::function<void(float)> progressCallback = nullptr);
         static bool NormaliseLoudness(const std::filesystem::path& filePath, const float& targetLUFS, std::function<void(float)> progressCallback = nullptr);
@@ -41,7 +41,7 @@ class Ffmpeg : public Dependency<Ffmpeg>
         static std::string GetFileNameImpl();
         static std::vector<GitHubRelease> GetReleasesImpl(const int& resultsPerPage, const int& page);
 
-        static std::string Execute(const FfmpegAudioDetails& audioDetails, const std::vector<std::string>& args, const std::function<void(float)>& progressCallback = nullptr);
+        static ExternalProcessResult Execute(const FfmpegAudioDetails& audioDetails, const std::vector<std::string>& args, const std::function<void(float)>& progressCallback = nullptr);
     private:
         static inline const float MAXIMUM_TRUE_PEAK = -1.0;
 };

@@ -12,7 +12,7 @@ body:
     attributes:
       label: Checklist
       options:
-        - label: I am using the latest version as listed [here](https://github.com/WilliamSchack/Echolite/releases/latest)
+        - label: I am using the latest version as listed [here](https://github.com/tylerchambliss/Echolite/releases/latest)
           required: true
   - type: textarea
     id: description

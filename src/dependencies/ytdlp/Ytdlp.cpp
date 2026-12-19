@@ -1,5 +1,38 @@
 #include "Ytdlp.h"
 
+namespace
+{
+    std::string StripAnsi(const std::string& input)
+    {
+        std::string cleaned = std::regex_replace(input, std::regex(R"(\x1B\[[0-9;]*[A-Za-z])"), "");
+        while (!cleaned.empty() && (cleaned.back() == '\r' || cleaned.back() == '\n' || cleaned.back() == ' '))
+            cleaned.pop_back();
+        size_t start = 0;
+        while (start < cleaned.size() && (cleaned[start] == ' ' || cleaned[start] == '\t'))
+            start++;
+        return start > 0 ? cleaned.substr(start) : cleaned;
+    }
+
+    std::string FormatSignalHint(int sig)
+    {
+        std::string name;
+        switch (sig) {
+            case 6: name = "SIGABRT"; break;
+            case 9: name = "SIGKILL"; break;
+            case 11: name = "SIGSEGV"; break;
+            case 15: name = "SIGTERM"; break;
+            default: name = "signal " + std::to_string(sig); break;
+        }
+        std::string msg = "killed by " + name + " (" + std::to_string(sig) + ")";
+#ifdef __APPLE__
+        if (sig == 9) {
+            msg += " — macOS may have blocked execution (Gatekeeper/quarantine/code signing). Try running: xattr -cr /Applications/Echolite.app";
+        }
+#endif
+        return msg;
+    }
+}
+
 std::string Ytdlp::DownloadExecutableImpl(std::filesystem::path path)
 {
     // Get the download details
@@ -25,10 +58,11 @@ std::string Ytdlp::DownloadExecutableImpl(std::filesystem::path path)
     request.Url = url;
     NetworkResponse response = request.DownloadToFile(path);
 
-    if (response.CurlCode != CURLE_OK || !std::filesystem::exists(path)) {
-        std::string curlError = curl_easy_strerror(response.CurlCode);
-        Logger::Warning("Failed to download yt-dlp: " + curlError);
-        return "Failed to download with the network error: " + curlError;
+    std::error_code existsEc;
+    if (response.CurlCode != CURLE_OK || !std::filesystem::exists(path, existsEc)) {
+        std::string errSummary = response.GetErrorSummary();
+        Logger::Warning("Failed to download yt-dlp from " + url + ": " + errSummary);
+        return "Failed to download yt-dlp: " + errSummary;
     }
 
 #ifndef _WIN32
@@ -66,10 +100,22 @@ std::string Ytdlp::UpdateExecutableImpl()
     ExternalProcess process(path);
     process.AddArgument("-U");
 
-    std::string output = process.Execute().Output;
-    if (StringUtils::StartsWith(output, "ERROR:")) {
-        Logger::Warning("Failed to update yt-dlp with the output: " + output);
-        return "Failed to update with the output: " + output;
+    ExternalProcessResult res = process.Execute();
+    std::string output = StripAnsi(res.Output);
+    if (!res.Started) {
+        std::string msg = "Failed to launch yt-dlp updater (" + FileUtils::PathToUtf8(path) + "): " + res.LaunchError;
+        Logger::Warning(msg);
+        return msg;
+    }
+    if (res.TermSignal != 0) {
+        std::string msg = "yt-dlp update " + FormatSignalHint(res.TermSignal);
+        Logger::Warning(msg);
+        return msg;
+    }
+    if (res.ExitCode != 0 || StringUtils::Contains(output, "ERROR:")) {
+        std::string msg = "Failed to update yt-dlp (" + res.GetStatusSummary() + ")" + (output.empty() ? "" : ": " + output);
+        Logger::Warning(msg);
+        return msg;
     }
 
     return "";
@@ -132,6 +178,10 @@ YtdlpResult Ytdlp::Download(const std::string& url, const std::filesystem::path&
 
     if (url.empty()) {
         Logger::Warning("Cannot download, no url was passed");
+        YtdlpError error;
+        error.Details = "Cannot download: empty URL";
+        error.Error = EYtdlpError::Unknown;
+        result.Error = error;
         return result;
     }
 
@@ -141,10 +191,12 @@ YtdlpResult Ytdlp::Download(const std::string& url, const std::filesystem::path&
     pathM4a += ".m4a";
     pathWebm += ".webm";
 
-    if (std::filesystem::exists(pathM4a))
-        std::filesystem::remove(pathM4a);
-    if (std::filesystem::exists(pathWebm))
-        std::filesystem::remove(pathWebm);
+    std::error_code rmEc;
+    if (std::filesystem::exists(pathM4a, rmEc))
+        std::filesystem::remove(pathM4a, rmEc);
+    rmEc.clear();
+    if (std::filesystem::exists(pathWebm, rmEc))
+        std::filesystem::remove(pathWebm, rmEc);
 
     // Setup new line callback, get details from the download
     unsigned int bitrate = 0;
@@ -152,9 +204,18 @@ YtdlpResult Ytdlp::Download(const std::string& url, const std::filesystem::path&
     std::string extension = "";
     std::filesystem::path downloadedPath = pathNoExtension;
 
-    std::string errorString = "";
+    std::vector<std::string> errorLines;
+    std::vector<std::string> warningLines;
+    std::vector<std::string> recentLines;
 
     std::function<void(std::string)> newLineCallback = [&](std::string line) {
+        std::string cleanedLine = StripAnsi(line);
+        if (!cleanedLine.empty()) {
+            recentLines.push_back(cleanedLine);
+            if (recentLines.size() > 15)
+                recentLines.erase(recentLines.begin());
+        }
+
         // Get the download progress
         if (progressCallback != nullptr &&
             StringUtils::Contains(line, "[download]") &&
@@ -189,13 +250,16 @@ YtdlpResult Ytdlp::Download(const std::string& url, const std::filesystem::path&
             // Extension
             if (std::regex_search(line, matches, std::regex(R"(\[extension\](\w+))"))) {
                 extension = matches[1];
+                downloadedPath = pathNoExtension;
                 downloadedPath += "." + extension;
             }
         }
 
-        // Error
-        if (StringUtils::Contains(line, "ERROR:"))
-            errorString = line;
+        // Capture errors and warnings (yt-dlp can emit multiple lines)
+        if (StringUtils::Contains(cleanedLine, "ERROR:"))
+            errorLines.push_back(cleanedLine);
+        else if (StringUtils::Contains(cleanedLine, "WARNING:"))
+            warningLines.push_back(cleanedLine);
     };
 
     // Download
@@ -234,15 +298,38 @@ YtdlpResult Ytdlp::Download(const std::string& url, const std::filesystem::path&
     process.AddArgument(url);
 
     ExternalProcessResult outputResult = process.Execute(Config::DownloadTimeoutMs, newLineCallback);
-    if (outputResult.TimedOut) {
+    std::string output = outputResult.Output;
+    std::string errorString = errorLines.empty() ? "" : errorLines.back();
+
+    if (outputResult.Cancelled) {
         YtdlpError error;
-        error.Details = "Download timed out";
+        error.Details = "Download cancelled";
+        error.Error = EYtdlpError::Unknown;
+        result.Error = error;
+        return result;
+    }
+
+    if (outputResult.TimedOut) {
+        std::string timeoutDetails = "Download timed out after " + std::to_string(Config::DownloadTimeoutMs / 1000) + "s";
+        if (!recentLines.empty())
+            timeoutDetails += " (last output: " + recentLines.back() + ")";
+        Logger::Warning("yt-dlp timed out: " + timeoutDetails + "\nOutput: " + output);
+        YtdlpError error;
+        error.Details = timeoutDetails;
         error.Error = EYtdlpError::TimedOut;
         result.Error = error;
         return result;
     }
 
-    std::string output = outputResult.Output;
+    if (!outputResult.Started) {
+        std::string launchMsg = "Failed to start yt-dlp (" + FileUtils::PathToUtf8(ytdlpPath) + "): " + outputResult.LaunchError;
+        Logger::Warning(launchMsg);
+        YtdlpError error;
+        error.Details = launchMsg;
+        error.Error = EYtdlpError::Unknown;
+        result.Error = error;
+        return result;
+    }
 
     YtdlpError error = GetError(errorString, process.GetArgs());
     if (error.Error != EYtdlpError::None && error.Error != EYtdlpError::LowQuality) {
@@ -251,22 +338,50 @@ YtdlpResult Ytdlp::Download(const std::string& url, const std::filesystem::path&
         if (error.Error == EYtdlpError::Forbidden) {
             for (int i = 0; i < 2; i++) {
                 Logger::Warning("yt-dlp got error 403, retrying... (Attempt " + std::to_string(i + 1) + ")");
-                YtdlpResult result = Download(url, pathNoExtension, extraArgs, progressCallback);
-                if (result.Error.Error != EYtdlpError::Forbidden)
-                    return result;
+                YtdlpResult retryResult = Download(url, pathNoExtension, extraArgs, progressCallback);
+                if (retryResult.Error.Error != EYtdlpError::Forbidden)
+                    return retryResult;
             }
         }
 
-        Logger::Warning("yt-dlp Error Output: " + output);
+        Logger::Warning("yt-dlp Error (" + outputResult.GetStatusSummary() + ", binary: " + FileUtils::PathToUtf8(ytdlpPath) + "): " + error.Details + "\nOutput: " + output);
         result.Error = error;
         return result;
     }
 
-    // Check if the file exists
-    if (!std::filesystem::exists(downloadedPath)) {
-        Logger::Warning("yt-dlp failed with an unknown error: " + output);
+    // Fallback: if --print missed [extension], check whether yt-dlp actually wrote the file
+    std::error_code existsEc;
+    if (!std::filesystem::exists(downloadedPath, existsEc) || !std::filesystem::is_regular_file(downloadedPath, existsEc)) {
+        std::filesystem::path fallbackPath = FileUtils::FindPathWithAnyExtension(pathNoExtension.parent_path(), pathNoExtension.filename());
+        existsEc.clear();
+        if (!fallbackPath.empty() && std::filesystem::exists(fallbackPath, existsEc) && std::filesystem::is_regular_file(fallbackPath, existsEc)) {
+            downloadedPath = fallbackPath;
+        }
+    }
 
-        error.Details = "Download failed with an unknown error, try downloading again";
+    // Check if the file exists
+    existsEc.clear();
+    if (!std::filesystem::exists(downloadedPath, existsEc) || !std::filesystem::is_regular_file(downloadedPath, existsEc)) {
+        std::string details;
+        if (outputResult.TermSignal != 0) {
+            details = "yt-dlp " + FormatSignalHint(outputResult.TermSignal);
+        } else if (!errorLines.empty()) {
+            details = "yt-dlp failed (" + outputResult.GetStatusSummary() + "): " + errorLines.back();
+        } else if (!warningLines.empty()) {
+            details = "yt-dlp produced no file (" + outputResult.GetStatusSummary() + "): " + warningLines.back();
+        } else if (!recentLines.empty()) {
+            details = "yt-dlp produced no file (" + outputResult.GetStatusSummary() + "): " + recentLines.back();
+        } else {
+            details = "yt-dlp exited with no output (" + outputResult.GetStatusSummary() + ", binary: " + FileUtils::PathToUtf8(ytdlpPath) + ")";
+        }
+
+        Logger::Warning("yt-dlp missing output file.\n  Reason: " + details +
+            "\n  Binary: " + FileUtils::PathToUtf8(ytdlpPath) +
+            "\n  Expected path: " + FileUtils::PathToUtf8(downloadedPath) +
+            "\n  Status: " + outputResult.GetStatusSummary() +
+            "\n  Output:\n" + output);
+
+        error.Details = details;
         error.Error = EYtdlpError::Unknown;
 
         result.Error = error;
@@ -281,11 +396,12 @@ YtdlpError Ytdlp::GetError(const std::string& errorString, const std::vector<std
 {
     YtdlpError error;
 
-    if (errorString.empty())
+    std::string cleaned = StripAnsi(errorString);
+    if (cleaned.empty())
         return error;
 
-    error.Parsed = errorString;
-    std::string errorLower = StringUtils::ToLower(errorString);
+    error.Parsed = cleaned;
+    std::string errorLower = StringUtils::ToLower(cleaned);
     bool hasCookies = VectorUtils::Contains(args, std::string("--cookies"));
 
     if (StringUtils::Contains(errorLower, "invalid po_token configuration")) {
@@ -308,8 +424,15 @@ YtdlpError Ytdlp::GetError(const std::string& errorString, const std::vector<std
         return error;
     }
 
-    if (StringUtils::Contains(errorLower, "sign in to confirm youre not a bot")) {
-        error.Details = "IP was flagged. Try adding cookies or enabling/disabling a vpn";
+    if (StringUtils::Contains(errorLower, "http error 429") || StringUtils::Contains(errorLower, "too many requests")) {
+        error.Details = "Rate limited by YouTube (HTTP 429: Too Many Requests). Try waiting a bit or using a different network/VPN.";
+        error.Error = EYtdlpError::Unknown;
+        return error;
+    }
+
+    if (StringUtils::Contains(errorLower, "sign in to confirm you're not a bot") ||
+        StringUtils::Contains(errorLower, "sign in to confirm you\xe2\x80\x99re not a bot")) {
+        error.Details = "IP was flagged by YouTube (bot check). Try adding cookies or enabling/disabling a VPN.";
         error.Error = EYtdlpError::IpFlagged;
         return error;
     }
@@ -321,31 +444,71 @@ YtdlpError Ytdlp::GetError(const std::string& errorString, const std::vector<std
         return error;
     }
 
-    // If the video does not have a m4a file (majority should)
+    if (StringUtils::Contains(errorLower, "ssl") && (StringUtils::Contains(errorLower, "certificate") || StringUtils::Contains(errorLower, "verify failed"))) {
+        error.Details = "SSL/TLS certificate verification failed: " + cleaned;
+        error.Error = EYtdlpError::Unknown;
+        return error;
+    }
+
+    if (StringUtils::Contains(errorLower, "permission denied") || StringUtils::Contains(errorLower, "operation not permitted")) {
+        std::string msg = "Permission denied while downloading: " + cleaned;
+#ifdef __APPLE__
+        msg += " (check macOS System Settings > Privacy & Security > Files & Folders)";
+#endif
+        error.Details = msg;
+        error.Error = EYtdlpError::Unknown;
+        return error;
+    }
+
+    if (StringUtils::Contains(errorLower, "private video")) {
+        error.Details = "Video is private and cannot be downloaded";
+        error.Error = EYtdlpError::Unavailable;
+        return error;
+    }
+
+    if (StringUtils::Contains(errorLower, "members-only") || StringUtils::Contains(errorLower, "join this channel")) {
+        error.Details = "Video is members-only and cannot be downloaded without membership cookies";
+        error.Error = EYtdlpError::Unavailable;
+        return error;
+    }
+
+    if (StringUtils::Contains(errorLower, "not made this video available in your country") ||
+        StringUtils::Contains(errorLower, "blocked it in your country")) {
+        error.Details = "Video is geo-restricted / unavailable in your country";
+        error.Error = EYtdlpError::Unavailable;
+        return error;
+    }
+
+    // If the video does not have a downloadable format
     if (StringUtils::Contains(errorLower, "requested format is not available")) {
-        error.Details = "Video does not have file to download";
+        error.Details = "Video does not have a downloadable audio format (" + cleaned + ")";
         error.Error = EYtdlpError::NoFile;
         return error;
     }
 
-    // Video Unavailable
-    if (StringUtils::Contains(errorLower, "video unavailable. this content")) {
-        std::string errorOutput = "Video is unavailable, try downloading again";
-        if (hasCookies) errorOutput += " or resetting/removing cookies";
+    // Video Unavailable (include full yt-dlp reason)
+    if (StringUtils::Contains(errorLower, "video unavailable")) {
+        std::string errorOutput = "Video is unavailable (" + cleaned + ")";
+        if (hasCookies) errorOutput += " - try resetting/removing cookies";
 
         error.Details = errorOutput;
         error.Error = EYtdlpError::Unavailable;
         return error;
     }
 
-    // TODO: Check if a low quality version was downloaded with premium
-    //if (hasPremium && bitrate < 200) {
-    //	qInfo() << SpotifyId << "Does not have a high quality version for the YouTube ID:" << YoutubeId;
-    //  error.Details = "Video does not have a high quality version, output will be non-premium quality";
-    //  error.Error = EYtdlpError::LowQuality;
-    //  return error;
-    //}
+    // Network / DNS errors
+    if (StringUtils::Contains(errorLower, "name or service not known") ||
+        StringUtils::Contains(errorLower, "temporary failure in name resolution") ||
+        StringUtils::Contains(errorLower, "connection reset") ||
+        StringUtils::Contains(errorLower, "unable to download webpage") ||
+        StringUtils::Contains(errorLower, "timed out")) {
+        error.Details = "Network error in yt-dlp: " + cleaned;
+        error.Error = EYtdlpError::Unknown;
+        return error;
+    }
 
-    error.Parsed = "";
+    // Never swallow an unrecognized yt-dlp ERROR line - always surface it!
+    error.Details = "yt-dlp: " + cleaned;
+    error.Error = EYtdlpError::Unknown;
     return error;
 }

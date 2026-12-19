@@ -258,7 +258,7 @@ void DownloadManager::StartDownload(const std::string& url, const std::string& d
 
     if (tracks.size() == 0){
         DownloadFailedToStartEvent event;
-        event.Reason = "This link returned 0 tracks";
+        event.Reason = "This link returned 0 tracks. Check your internet connection, verify the link is public/valid, or check Settings > Open Logs Folder for details.";
         _events.Send(event);
         _downloading = false;
         return;
@@ -322,10 +322,10 @@ void DownloadManager::ThreadDownload(const EPlatform& searchPlatform, const std:
             });
         } catch (const std::exception& e) {
             result.Success = false;
-            result.FailReason = "Unexpected error: " + std::string(e.what());
+            result.FailReason = "Unexpected error for \"" + track->Name + "\" (" + track->GetUniqueId() + "): " + std::string(e.what());
         } catch (...) {
             result.Success = false;
-            result.FailReason = "Unexpected error: Unknown";
+            result.FailReason = "Unexpected non-standard exception while downloading \"" + track->Name + "\" (" + track->GetUniqueId() + "). Check logs for details.";
         }
 
         if (_stopping || NetworkRequest::IsShuttingDown()) {

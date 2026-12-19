@@ -95,18 +95,23 @@ FILE* FileUtils::OpenFile(const std::filesystem::path& path, const std::string& 
 #endif
 }
 
-bool FileUtils::MoveFile(const std::filesystem::path& fromPath, const std::filesystem::path& toPath)
+bool FileUtils::MoveFile(const std::filesystem::path& fromPath, const std::filesystem::path& toPath, std::string* errorOut)
 {
     std::error_code ec;
     std::filesystem::rename(fromPath, toPath, ec);
     if (!ec)
         return true;
 
+    std::string renameErr = ec.message();
+
     // If rename fails (e.g., between drives or destination exists), copy with overwrite and remove source
     ec.clear();
     bool copied = std::filesystem::copy_file(fromPath, toPath, std::filesystem::copy_options::overwrite_existing, ec);
     if (!copied || ec) {
-        Logger::Warning("Failed to move the file from " + PathToUtf8(fromPath) + " to " + PathToUtf8(toPath) + (ec ? ": " + ec.message() : ""));
+        std::string msg = "Failed to move " + PathToUtf8(fromPath) + " to " + PathToUtf8(toPath) +
+            " (rename: " + renameErr + "; copy: " + (ec ? ec.message() : "unknown copy failure") + ")";
+        Logger::Warning(msg);
+        if (errorOut) *errorOut = msg;
         return false;
     }
 

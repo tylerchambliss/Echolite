@@ -8,11 +8,12 @@ Dialog {
 
     property string text: ""
     property int fadeDurationMs: 200
+    property int textAlignment: Text.AlignHCenter
 
     parent: Overlay.overlay
     anchors.centerIn: parent
 
-    width: 400
+    width: parent ? Math.min(560, parent.width - 40) : 520
     padding: 10
 
     modal: true
@@ -42,18 +43,33 @@ Dialog {
         padding: root.padding
     }
 
-    contentItem: Text {
-        leftPadding: 10
-        rightPadding: 10
+    contentItem: Flickable {
+        id: contentFlick
+        implicitHeight: Math.min(dialogText.implicitHeight, 360)
+        contentHeight: dialogText.implicitHeight
+        contentWidth: width
+        clip: true
+        interactive: contentHeight > height
 
-        text: root.text
-        color: "white"
-        font.pixelSize: 14
-        wrapMode: Text.WordWrap
-        horizontalAlignment: TextInput.AlignHCenter
+        ScrollBar.vertical: CustomScrollBar {
+            policy: contentFlick.contentHeight > contentFlick.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+        }
 
-        Accessible.name: root.text
-        Accessible.focusable: true
+        Text {
+            id: dialogText
+            width: parent.width - (contentFlick.contentHeight > contentFlick.height ? 18 : 0)
+            leftPadding: 10
+            rightPadding: 10
+
+            text: root.text
+            color: "white"
+            font.pixelSize: 14
+            wrapMode: Text.Wrap
+            horizontalAlignment: root.textAlignment
+
+            Accessible.name: root.text
+            Accessible.focusable: true
+        }
     }
 
     footer: DialogButtonBox {
@@ -100,7 +116,7 @@ Dialog {
     }
 
     onOpened: {
-        contentItem.forceActiveFocus()
+        dialogText.forceActiveFocus()
     }
 
     onClosed: {

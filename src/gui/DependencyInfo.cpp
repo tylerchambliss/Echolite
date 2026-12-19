@@ -3,14 +3,26 @@
 
 #include <QPointer>
 
-DependencyInfo::DependencyInfo(std::function<bool()> installedFunction, std::function<bool()> installedOnSystemFunction, std::function<std::string()> getVersionFunction, std::function<bool()> updateAvailableFunction, std::function<std::string()> updateFunction, std::function<std::string()> downloadFunction, std::function<QList<GUIReleaseInfo>(int, int)> getReleasesFunction, QObject* parent)
+DependencyInfo::DependencyInfo(std::function<bool()> installedFunction, std::function<bool()> installedOnSystemFunction, std::function<std::string()> getVersionFunction, std::function<bool()> updateAvailableFunction, std::function<std::string(std::function<void(const std::string&)>)> updateFunction, std::function<std::string()> downloadFunction, std::function<QList<GUIReleaseInfo>(int, int)> getReleasesFunction, QObject* parent)
     : QObject(parent), _installedFunction(installedFunction), _installedOnSystemFunction(installedOnSystemFunction), _getVersionFunction(getVersionFunction), _updateAvailableFunction(updateAvailableFunction), _updateFunction(updateFunction), _downloadFunction(downloadFunction), _getReleasesFunction(getReleasesFunction)
 {
     CheckInstalled();
     UpdateVersion();
+}
 
-    if (Config::AutoCheckForUpdates)
-        CheckForUpdate();
+void DependencyInfo::SetReleasesCacheSource(const std::string& source)
+{
+    _releasesCacheSource = source;
+}
+
+void DependencyInfo::SetStatusDetailThreadSafe(const std::string& status)
+{
+    QPointer<DependencyInfo> self(this);
+    QString qStatus = QString::fromStdString(status);
+    QMetaObject::invokeMethod(this, [self, qStatus]() {
+        if (self)
+            self->SetStatusDetail(qStatus);
+    }, Qt::QueuedConnection);
 }
 
 QList<GUIReleaseInfo> DependencyInfo::GetReleases()
@@ -40,6 +52,8 @@ void DependencyInfo::UpdateReleases(const int& resultsPerPage, const int& page, 
                     releases = getReleasesFn(resultsPerPage, page);
             } else if (!NetworkRequest::IsShuttingDown()) {
                 releases = getReleasesFn(resultsPerPage, page);
+                if (releases.size() == 0 && self && !NetworkRequest::IsShuttingDown())
+                    releases = self->LoadReleasesCache();
             }
 
             if (releases.size() != 0 && self && !NetworkRequest::IsShuttingDown())
@@ -94,14 +108,19 @@ void DependencyInfo::UpdateReleasesCache(const QList<GUIReleaseInfo>& releases)
         return;
     }
 
-    nlohmann::json json = nlohmann::json::array();
+    nlohmann::json releasesJson = nlohmann::json::array();
     for (GUIReleaseInfo release : releases) {
         nlohmann::json releaseJson = {
             { "name", release.Name.toStdString() },
             { "body", release.Body.toStdString() }
         };
 
-        json.push_back(releaseJson);
+        releasesJson.push_back(releaseJson);
+    };
+
+    nlohmann::json json = {
+        { "source", _releasesCacheSource },
+        { "releases", std::move(releasesJson) }
     };
 
     std::ofstream file(filePath);
@@ -139,13 +158,16 @@ QList<GUIReleaseInfo> DependencyInfo::LoadReleasesCache()
         return {};
     }
 
-    if (!json.is_array()) {
-        Logger::Warning("Could not read releases json for " + _name.toStdString());
+    // Require source-tagged cache format so stale caches from a different repo (e.g. upstream) are discarded
+    if (!json.is_object() || !json.contains("source") || !json["source"].is_string() ||
+        json["source"].get<std::string>() != _releasesCacheSource ||
+        !json.contains("releases") || !json["releases"].is_array()) {
+        Logger::Info("Discarding stale or mismatched releases cache for " + _name.toStdString() + " (expected source: " + _releasesCacheSource + ")");
         return {};
     }
 
     QList<GUIReleaseInfo> releases;
-    for (const nlohmann::json& releaseJson : json) {
+    for (const nlohmann::json& releaseJson : json["releases"]) {
         if (!releaseJson.is_object())
             continue;
 
@@ -180,11 +202,11 @@ void DependencyInfo::CheckInstalled()
     SetInstalledOnSystem(_installedOnSystemFunction());
 }
 
-void DependencyInfo::CheckForUpdate()
+void DependencyInfo::CheckForUpdate(bool forceRefreshReleases)
 {
     CheckInstalled();
     if (!_installed || _installedOnSystem) {
-        UpdateReleases();
+        UpdateReleases(30, 1, !forceRefreshReleases);
         return;
     }
 
@@ -193,7 +215,7 @@ void DependencyInfo::CheckForUpdate()
     QPointer<DependencyInfo> self(this);
     std::string depName = _name.toStdString();
     auto updateAvailableFn = _updateAvailableFunction;
-    std::thread([self, depName, updateAvailableFn]() {
+    std::thread([self, depName, updateAvailableFn, forceRefreshReleases]() {
         if (!self || NetworkRequest::IsShuttingDown())
             return;
 
@@ -210,7 +232,7 @@ void DependencyInfo::CheckForUpdate()
             return;
 
         // Call gui stuff on the main thread
-        QMetaObject::invokeMethod(self, [self, updateAvailable]() {
+        QMetaObject::invokeMethod(self, [self, updateAvailable, forceRefreshReleases]() {
             if (!self)
                 return;
 
@@ -218,7 +240,7 @@ void DependencyInfo::CheckForUpdate()
             self->SetCheckingForUpdates(false);
             self->UpdateVersion();
 
-            if (self->_updateAvailable)
+            if (self->_updateAvailable || forceRefreshReleases)
                 self->UpdateReleases(30, 1, false);
             else
                 self->UpdateReleases();
@@ -232,6 +254,7 @@ void DependencyInfo::DownloadUpdate()
     if (!_installed || _installedOnSystem)
         return;
 
+    SetStatusDetail("");
     SetUpdating(true);
 
     QPointer<DependencyInfo> self(this);
@@ -242,12 +265,17 @@ void DependencyInfo::DownloadUpdate()
             return;
 
         std::string updateErrorString;
+        auto statusCb = [self](const std::string& status) {
+            if (self)
+                self->SetStatusDetailThreadSafe(status);
+        };
+
         try {
-            updateErrorString = updateFn();
+            updateErrorString = updateFn(statusCb);
         } catch (const std::exception& e) {
             updateErrorString = "Unexpected error: " + std::string(e.what());
         } catch (...) {
-            updateErrorString = "Unexpected error while updating";
+            updateErrorString = "Unexpected error while updating " + depName;
         }
 
         if (!self || NetworkRequest::IsShuttingDown())
@@ -258,6 +286,7 @@ void DependencyInfo::DownloadUpdate()
             if (!self)
                 return;
 
+            self->SetStatusDetail("");
             self->SetUpdating(false);
 
             if (updateErrorString.empty()) {
