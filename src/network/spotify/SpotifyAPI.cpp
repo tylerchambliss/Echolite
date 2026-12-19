@@ -117,7 +117,7 @@ PlaylistTracks SpotifyAPI::GetPlaylist(const std::string& id)
     
     if (auth.Authorization.empty()) {
         // Could not get auth, return first 30 tracks
-        Logger::Info("Failed to get spotify auth. Getting the first 30 playlist tracks...");
+        Logger::Warning("Failed to get Spotify auth tokens; falling back to first 30 playlist tracks from HTML page.");
         
         nlohmann::json json = GetPageJson("playlist", id);
         if (json.empty() || json.is_null()) return PlaylistTracks();
@@ -129,6 +129,7 @@ PlaylistTracks SpotifyAPI::GetPlaylist(const std::string& id)
     nlohmann::json json;
     unsigned int totalTracks = 1;
     unsigned int retrievedTracks = 0;
+    bool retriedAuth = false;
 
     while (retrievedTracks < totalTracks) {
         if (NetworkRequest::IsShuttingDown() || NetworkRequest::GetCancelGeneration() != startGen)
@@ -161,7 +162,23 @@ PlaylistTracks SpotifyAPI::GetPlaylist(const std::string& id)
         };
 
         NetworkResponse response = request.Post(postData);
-        if (response.Body.empty()) break;
+        if (response.HTTPCode == 401 && retrievedTracks == 0 && !retriedAuth) {
+            retriedAuth = true;
+            Logger::Warning("Spotify playlist query returned HTTP 401; refreshing auth tokens and retrying once.");
+            {
+                std::lock_guard<std::mutex> lock(_authMutex);
+                _spotifyAuth = SpotifyAuth();
+                _spotifyAuth = SpotifyAuthRetriever::GetAuth(GetRequest("playlist", id).Url);
+                auth = _spotifyAuth;
+            }
+            if (auth.Authorization.empty())
+                break;
+            continue;
+        }
+        if (response.CurlCode != CURLE_OK || response.HTTPCode < 200 || response.HTTPCode >= 300 || response.Body.empty()) {
+            Logger::Warning("Spotify playlist query failed at offset " + std::to_string(retrievedTracks) + ": " + response.GetErrorSummary());
+            break;
+        }
 
         nlohmann::json currentJson;
         try {
@@ -204,7 +221,7 @@ PlaylistTracks SpotifyAPI::GetPlaylist(const std::string& id)
 
     // Fallback to page JSON if authenticated request returned nothing
     if (json.empty()) {
-        Logger::Info("Spotify playlist query returned no data. Falling back to page HTML...");
+        Logger::Warning("Spotify playlist query returned no data; falling back to first 30 playlist tracks from HTML page.");
         nlohmann::json pageJson = GetPageJson("playlist", id);
         if (pageJson.empty() || pageJson.is_null()) return PlaylistTracks();
         return ParsePlaylist(pageJson);

@@ -25,7 +25,7 @@ class SpotifyAuthRetriever
     private:
         static inline const std::string USER_AGENT = "Mozilla/5.0 (Linux; Android 14) Mobile";
         static inline const std::string PLAYLIST_QUERY_REGEX = "\"queryPlaylist\",\"query\",\"(.*?)\"";
-        static inline const unsigned int TIMEOUT_MS = 20000;
+        static inline const unsigned int TIMEOUT_MS = 30000;
 };
 
 #endif

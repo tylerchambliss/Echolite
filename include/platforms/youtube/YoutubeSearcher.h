@@ -6,7 +6,9 @@
 #include "ArrayUtils.h"
 #include "MathUtils.h"
 
+#include <mutex>
 #include <regex>
+#include <unordered_map>
 
 class YoutubeSearcher : public IPlatformSearcher
 {
@@ -21,10 +23,16 @@ class YoutubeSearcher : public IPlatformSearcher
         PlatformSearcherResult GetClosestTrack(const TrackData& target, std::vector<YoutubeSearchResult> tracks);
     private:
         static inline constexpr float SECONDS_DIFFERENCE_ALLOWED = 15.0;
+        static inline constexpr float HIGH_CONFIDENCE_THRESHOLD = 3.5f;
+        static inline constexpr float GOOD_CONFIDENCE_THRESHOLD = 3.2f;
+        static inline constexpr size_t MAX_ALBUM_CACHE_SIZE = 200;
 
         // Keywords that are not allowed in a song title if they dont exist in the source
         static inline const std::string BANNED_TITLE_KEYWORDS[] = { "reverse", "instrumental" };
         static inline const std::string BANNED_TITLE_KEYWORDS_FORMATS[] = { " % ", "(%", "%)", "%" };
+
+        static inline std::mutex _albumCacheMutex;
+        static inline std::unordered_map<std::string, AlbumTracks> _albumCache;
 
         YTMusicAPI _yt;
 };

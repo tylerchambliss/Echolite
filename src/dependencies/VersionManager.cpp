@@ -879,11 +879,21 @@ VersionManager::AppUpdateResult VersionManager::DownloadAndInstallUpdate(std::fu
         if (ec)
             return { false, false, "Could not create extraction folder: " + ec.message() };
 
-        if (!ArchiveHandler::Extract(downloadPath, extractDir)) {
+        // Use system tar so ./ entries, Qt .so symlinks, and executable permissions are preserved identically
+        ExternalProcess tarProc("/usr/bin/env");
+        tarProc.AddArgument("tar");
+        tarProc.AddArgument("-xzf");
+        tarProc.AddArgument(FileUtils::PathToUtf8(downloadPath));
+        tarProc.AddArgument("-C");
+        tarProc.AddArgument(FileUtils::PathToUtf8(extractDir));
+        ExternalProcessResult tarRes = tarProc.Execute(120000);
+        if (!tarRes.Started || tarRes.ExitCode != 0) {
             return {
                 false,
                 false,
-                "Failed to extract update archive " + FileUtils::PathToUtf8(downloadPath) + ". Check the logs for details."
+                "Failed to extract update archive " + FileUtils::PathToUtf8(downloadPath) +
+                " (" + tarRes.GetStatusSummary() + ")" +
+                (tarRes.Output.empty() ? "" : ":\n" + tarRes.Output)
             };
         }
 

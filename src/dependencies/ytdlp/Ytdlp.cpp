@@ -1,5 +1,8 @@
 #include "Ytdlp.h"
 
+#include <cstring>
+#include <fstream>
+
 namespace
 {
     std::string StripAnsi(const std::string& input)
@@ -31,6 +34,80 @@ namespace
 #endif
         return msg;
     }
+
+#ifndef _WIN32
+    std::string EscapePosixSingleQuote(const std::string& value)
+    {
+        return StringUtils::ReplaceAll(value, "'", "'\\''");
+    }
+
+    // macOS (and some Linux kernels without binfmt_misc) cannot execve() Cosmopolitan APE binaries directly.
+    // yt-dlp invokes --js-runtimes via Python's subprocess, which does not fall back to /bin/sh on ENOEXEC.
+    // Detect APE magic headers and wrap execution in a tiny /bin/sh shim script.
+    std::filesystem::path ResolveJsRuntimeForYtdlp(const std::filesystem::path& quickJsPath)
+    {
+        std::ifstream file(quickJsPath, std::ios::binary);
+        if (!file.is_open())
+            return quickJsPath;
+
+        char magic[6] = { 0 };
+        file.read(magic, sizeof(magic));
+        std::streamsize bytesRead = file.gcount();
+        file.close();
+
+        bool isApeBinary = (bytesRead == 6) &&
+                           (std::memcmp(magic, "MZqFpD", 6) == 0 || std::memcmp(magic, "jartsr", 6) == 0);
+        if (!isApeBinary)
+            return quickJsPath;
+
+        std::error_code ec;
+        std::filesystem::path dataDir = Paths::GetDataDir();
+        if (dataDir.empty())
+            return quickJsPath;
+
+        std::filesystem::create_directories(dataDir, ec);
+        std::filesystem::path wrapperPath = dataDir / "qjs-wrapper.sh";
+        std::string scriptContent =
+            "#!/bin/sh\n"
+            "exec /bin/sh '" + EscapePosixSingleQuote(FileUtils::PathToUtf8(quickJsPath)) + "' \"$@\"\n";
+
+        bool needsWrite = true;
+        ec.clear();
+        if (std::filesystem::exists(wrapperPath, ec)) {
+            std::ifstream existing(wrapperPath, std::ios::binary);
+            if (existing.is_open()) {
+                std::string existingContent((std::istreambuf_iterator<char>(existing)), std::istreambuf_iterator<char>());
+                if (existingContent == scriptContent)
+                    needsWrite = false;
+            }
+        }
+
+        if (needsWrite) {
+            std::ofstream wrapper(wrapperPath, std::ios::binary | std::ios::trunc);
+            if (!wrapper.is_open()) {
+                Logger::Warning("Failed to create QuickJS wrapper script at " + FileUtils::PathToUtf8(wrapperPath));
+                return quickJsPath;
+            }
+            wrapper << scriptContent;
+            wrapper.flush();
+            if (!wrapper.good()) {
+                Logger::Warning("Failed to write QuickJS wrapper script at " + FileUtils::PathToUtf8(wrapperPath));
+                return quickJsPath;
+            }
+            wrapper.close();
+        }
+
+        std::error_code permEc;
+        std::filesystem::permissions(
+            wrapperPath,
+            std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec | std::filesystem::perms::others_exec,
+            std::filesystem::perm_options::add,
+            permEc
+        );
+
+        return wrapperPath;
+    }
+#endif
 }
 
 std::string Ytdlp::DownloadExecutableImpl(std::filesystem::path path)
@@ -268,11 +345,16 @@ YtdlpResult Ytdlp::Download(const std::string& url, const std::filesystem::path&
 #if _WIN32
     // Dont check for other runtimes on windows
     process.AddArgument("--no-js-runtimes");
+    process.AddArgument("--js-runtimes", "quickjs:" + FileUtils::PathToUtf8(quickJsPath));
+#else
+    std::filesystem::path effectiveQuickJsPath = ResolveJsRuntimeForYtdlp(quickJsPath);
+    process.AddArgument("--js-runtimes", "quickjs:" + FileUtils::PathToUtf8(effectiveQuickJsPath));
 #endif
-    process.AddArgument("--js-runtimes", "quickjs:" + quickJsPath.string());
     process.AddArgument("--print", "DETAILS: [bitrate]%(abr)s[duration]%(duration_string)s[extension]%(ext)s");
     process.AddArgument("-v");
     process.AddArgument("--no-part");
+    process.AddArgument("--no-playlist");
+    process.AddArgument("--concurrent-fragments", "4");
     process.AddArgument("--progress");
     process.AddArgument("--no-simulate");
     process.AddArgument("-f", "ba");

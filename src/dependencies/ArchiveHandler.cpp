@@ -3,15 +3,26 @@
 bool ArchiveHandler::Extract(const std::filesystem::path& archivePath, std::filesystem::path outputPath)
 {
     // Resolve symlinks, will cause errors otherwise
-    outputPath = std::filesystem::weakly_canonical(outputPath);
+    std::error_code ec;
+    std::filesystem::path resolved = std::filesystem::weakly_canonical(outputPath, ec);
+    if (!ec)
+        outputPath = std::move(resolved);
     
     return ExtractEntries(archivePath, [&outputPath](struct archive_entry* entry) {
         const char* entryName = archive_entry_pathname(entry);
-        if (!entryName)
+        if (!entryName || entryName[0] == '\0')
             return EEntryAction::Skip;
 
-        const std::filesystem::path fullOutputPath = outputPath / entryName;
+        std::string entryStr(entryName);
+        if (entryStr == "." || entryStr == "./")
+            return EEntryAction::Skip;
+
+        const std::filesystem::path fullOutputPath = outputPath / FileUtils::PathFromUtf8(entryStr);
+#ifdef _WIN32
+        archive_entry_copy_pathname_w(entry, fullOutputPath.wstring().c_str());
+#else
         archive_entry_set_pathname(entry, FileUtils::PathToUtf8(fullOutputPath).c_str());
+#endif
 
         return EEntryAction::Continue;
     });
@@ -20,7 +31,10 @@ bool ArchiveHandler::Extract(const std::filesystem::path& archivePath, std::file
 bool ArchiveHandler::ExtractFile(const std::filesystem::path& archivePath, const std::string& pathInArchive, std::filesystem::path outputPath)
 {
     // Resolve symlinks, will cause errors otherwise
-    outputPath = std::filesystem::weakly_canonical(outputPath);
+    std::error_code ec;
+    std::filesystem::path resolved = std::filesystem::weakly_canonical(outputPath, ec);
+    if (!ec)
+        outputPath = std::move(resolved);
 
     bool fileFound = false;
     bool success = ExtractEntries(archivePath, [&outputPath, &pathInArchive, &fileFound](struct archive_entry* entry) {
@@ -28,7 +42,11 @@ bool ArchiveHandler::ExtractFile(const std::filesystem::path& archivePath, const
         if (!entryName || pathInArchive != entryName)
             return EEntryAction::Skip;
 
+#ifdef _WIN32
+        archive_entry_copy_pathname_w(entry, outputPath.wstring().c_str());
+#else
         archive_entry_set_pathname(entry, FileUtils::PathToUtf8(outputPath).c_str());
+#endif
 
         fileFound = true;
         return EEntryAction::Break;
@@ -67,7 +85,12 @@ bool ArchiveHandler::ExtractEntries(const std::filesystem::path& archivePath, co
     };
 
     bool failed = false;
-    if ((r = archive_read_open_filename(a, FileUtils::PathToUtf8(archivePath).c_str(), 10240))) {
+#ifdef _WIN32
+    r = archive_read_open_filename_w(a, archivePath.wstring().c_str(), 10240);
+#else
+    r = archive_read_open_filename(a, FileUtils::PathToUtf8(archivePath).c_str(), 10240);
+#endif
+    if (r) {
         Logger::Warning("Archive Read Failed: " + safeArchiveErr(a));
         failed = true;
     }

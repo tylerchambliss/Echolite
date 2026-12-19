@@ -324,6 +324,158 @@ FfmpegAudioDetails Ffmpeg::GetAudioDetails(const std::filesystem::path& filePath
     return details;
 }
 
+std::filesystem::path Ffmpeg::ProcessAudio(const std::filesystem::path& filePath, const FfmpegProcessOptions& options, std::function<void(float)> progressCallback, std::string* errorOut)
+{
+    std::error_code ec;
+    if (!std::filesystem::exists(filePath, ec)) {
+        if (errorOut) *errorOut = "Input audio file does not exist: " + FileUtils::PathToUtf8(filePath);
+        return "";
+    }
+
+    std::unique_ptr<ICodec> sourceCodec = CodecFactory::Create(filePath.extension().string());
+    std::unique_ptr<ICodec> targetCodec = CodecFactory::Create(options.TargetExtension);
+    if (sourceCodec == nullptr || targetCodec == nullptr) {
+        if (errorOut) *errorOut = "Unsupported audio codec for file: " + FileUtils::PathToUtf8(filePath);
+        return "";
+    }
+
+    const bool needsConvert = (targetCodec->GetExtension() != sourceCodec->GetExtension());
+    const bool needsNormalise = (options.NormaliseType != ENormaliseType::None);
+    const bool needsBitrate = options.ManualBitrate && !targetCodec->GetBitrateDetails().LockedBirtate && options.ManualBitrateKbps > 0;
+
+    // Fast path: nothing to re-encode or transform
+    if (!needsConvert && !needsNormalise && !needsBitrate) {
+        if (progressCallback != nullptr)
+            progressCallback(1.0f);
+        return filePath;
+    }
+
+    if (GetPath().empty()) {
+        Logger::Warning("FFmpeg is not installed, cannot process " + FileUtils::PathToUtf8(filePath));
+        if (errorOut) *errorOut = "FFmpeg is not installed";
+        return "";
+    }
+
+    std::filesystem::path outputPath = filePath;
+    const bool inPlace = !needsConvert;
+    if (inPlace) {
+        outputPath.replace_filename(FileUtils::PathToUtf8(filePath.stem()) + "_ffmpeg" + FileUtils::PathToUtf8(filePath.extension()));
+    } else {
+        outputPath.replace_extension(targetCodec->GetString());
+    }
+
+    // Analyze audio once on the raw downloaded file
+    FfmpegAudioDetails audioDetails = GetAudioDetails(filePath, needsNormalise);
+    std::vector<std::string> args {
+        "-i", FileUtils::PathToUtf8(filePath),
+        "-y",
+        "-progress", "-",
+        "-nostats",
+        "-nostdin"
+    };
+
+    std::string filter;
+    if (needsNormalise) {
+        float gainDb = 0.0f;
+        if (options.NormaliseType == ENormaliseType::Loudness) {
+            gainDb = options.NormaliseLoudnessTargetLUFS - audioDetails.IntegratedLoudnessLUFS;
+            float predictedPeak = audioDetails.TruePeakDBFS + gainDb;
+            if (predictedPeak > MAXIMUM_TRUE_PEAK)
+                gainDb = MAXIMUM_TRUE_PEAK - audioDetails.TruePeakDBFS;
+        } else if (options.NormaliseType == ENormaliseType::Peak) {
+            gainDb = options.NormalisePeakTargetDb - audioDetails.TruePeakDBFS;
+        }
+        filter = "volume=" + std::to_string(gainDb) + "dB";
+    }
+
+    std::vector<std::string> codecParams = targetCodec->GetFfmpegConversionParams();
+    for (size_t i = 0; i < codecParams.size(); i++) {
+        if (codecParams[i] == "-af" && i + 1 < codecParams.size()) {
+            if (!filter.empty())
+                filter += "," + codecParams[++i];
+            else
+                filter = codecParams[++i];
+            continue;
+        }
+        args.push_back(codecParams[i]);
+    }
+
+    if (!filter.empty()) {
+        args.push_back("-af");
+        args.push_back(filter);
+    }
+
+    if (!targetCodec->GetBitrateDetails().LockedBirtate) {
+        if (options.ManualBitrate && options.ManualBitrateKbps > 0) {
+            args.push_back("-b:a");
+            args.push_back(std::to_string(options.ManualBitrateKbps) + "k");
+        } else if (audioDetails.Bitrate > 0) {
+            args.push_back("-b:a");
+            args.push_back(std::to_string(audioDetails.Bitrate) + "k");
+        }
+    }
+
+    args.push_back(FileUtils::PathToUtf8(outputPath));
+
+    ExternalProcessResult execRes = Execute(audioDetails, args, progressCallback);
+
+    ec.clear();
+    if (!std::filesystem::exists(outputPath, ec) || std::filesystem::file_size(outputPath, ec) == 0) {
+        std::string reason = execRes.GetStatusSummary();
+        if (execRes.TermSignal == 9) {
+#ifdef __APPLE__
+            reason += " (macOS may have blocked FFmpeg - try running: xattr -cr /Applications/Echolite.app)";
+#endif
+        }
+        std::vector<std::string> lines = StringUtils::Split(execRes.Output, "\n");
+        std::string lastLine;
+        for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
+            std::string trimmed = *it;
+            while (!trimmed.empty() && (trimmed.back() == '\r' || trimmed.back() == ' '))
+                trimmed.pop_back();
+            if (trimmed.empty())
+                continue;
+            if (StringUtils::StartsWith(trimmed, "frame=") || StringUtils::StartsWith(trimmed, "size=") ||
+                StringUtils::StartsWith(trimmed, "out_time") || StringUtils::StartsWith(trimmed, "bitrate=") ||
+                StringUtils::StartsWith(trimmed, "total_size=") || StringUtils::StartsWith(trimmed, "dup_frames=") ||
+                StringUtils::StartsWith(trimmed, "drop_frames=") || StringUtils::StartsWith(trimmed, "speed=") ||
+                StringUtils::StartsWith(trimmed, "progress=")) {
+                continue;
+            }
+            lastLine = trimmed;
+            break;
+        }
+        if (!lastLine.empty())
+            reason += ": " + lastLine;
+
+        Logger::Warning("FFmpeg failed to process " + FileUtils::PathToUtf8(filePath) + " to " + FileUtils::PathToUtf8(outputPath) +
+            " (" + reason + ")\nOutput:\n" + execRes.Output);
+        if (errorOut) *errorOut = reason;
+
+        std::error_code cleanupEc;
+        std::filesystem::remove(outputPath, cleanupEc);
+        return "";
+    }
+
+    if (inPlace) {
+        std::string moveErr;
+        if (!FileUtils::MoveFile(outputPath, filePath, &moveErr)) {
+            if (errorOut) *errorOut = moveErr.empty() ? "Failed to replace original audio file after FFmpeg processing" : moveErr;
+            std::error_code cleanupEc;
+            std::filesystem::remove(outputPath, cleanupEc);
+            return "";
+        }
+        return filePath;
+    }
+
+    if (options.DeleteOriginal) {
+        std::error_code removeEc;
+        std::filesystem::remove(filePath, removeEc);
+    }
+
+    return outputPath;
+}
+
 std::filesystem::path Ffmpeg::Convert(const std::filesystem::path& filePath, const EExtension& newExtension, const bool& deleteOriginal, std::function<void(float)> progressCallback, std::string* errorOut)
 {
     std::error_code ec;

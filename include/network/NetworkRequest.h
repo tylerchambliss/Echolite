@@ -42,7 +42,7 @@ class NetworkRequest
         struct CurlGlobalHandler
         {
             CurlGlobalHandler()  { GlobalInit = curl_global_init(CURL_GLOBAL_DEFAULT); }
-            ~CurlGlobalHandler() { curl_global_cleanup(); }
+            ~CurlGlobalHandler() { _globalCleanedUp.store(true); curl_global_cleanup(); }
             CURLcode GlobalInit;
         };
         struct TransferContext
@@ -59,6 +59,7 @@ class NetworkRequest
         static size_t CurlWriteFileFunction(void* data, size_t size, size_t nmemb, void* clientp);
         static int CurlProgressCallback(void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow);
     private:
+        static inline std::atomic<bool> _globalCleanedUp{false};
         static inline const CurlGlobalHandler _globalHandler;
         static inline std::atomic<bool> _shuttingDown{false};
         static inline std::atomic<uint64_t> _cancelGeneration{0};

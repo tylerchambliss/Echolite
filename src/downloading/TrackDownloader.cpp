@@ -1,5 +1,47 @@
 #include "TrackDownloader.h"
 
+#include <future>
+
+namespace
+{
+    std::mutex g_coverArtMutexMapLock;
+    std::unordered_map<std::string, std::shared_ptr<std::mutex>> g_coverArtMutexes;
+
+    std::shared_ptr<std::mutex> GetAlbumCoverMutex(const std::string& albumUniqueId)
+    {
+        std::lock_guard<std::mutex> lock(g_coverArtMutexMapLock);
+        auto& mtx = g_coverArtMutexes[albumUniqueId];
+        if (!mtx)
+            mtx = std::make_shared<std::mutex>();
+        return mtx;
+    }
+
+    Image GetOrDownloadCoverArt(const TrackData& track, const std::filesystem::path& imageFilePath, const std::function<void(DownloadEvent)>& eventCallback)
+    {
+        std::shared_ptr<std::mutex> albumMutex = GetAlbumCoverMutex(track.Album.GetUniqueId());
+        std::lock_guard<std::mutex> lock(*albumMutex);
+
+        std::filesystem::path existingImageFilePath = FileUtils::FindPathWithAnyExtension(imageFilePath.parent_path(), imageFilePath.filename());
+        if (!existingImageFilePath.empty())
+            return ImageHandler::LoadImage(existingImageFilePath);
+
+        if (track.Album.ImageUrl.empty())
+            return Image();
+
+        Image image = ImageHandler::DownloadImage(track.Album.ImageUrl);
+        if (image.Data != nullptr) {
+            std::filesystem::path imagePath = ImageHandler::SaveImage(imageFilePath, image);
+            if (!imagePath.empty() && eventCallback != nullptr) {
+                TrackCoverArtDownloadedEvent coverArtDownloadedEvent;
+                coverArtDownloadedEvent.TrackUniqueId = track.GetUniqueId();
+                coverArtDownloadedEvent.FilePath = imagePath;
+                eventCallback(coverArtDownloadedEvent);
+            }
+        }
+        return image;
+    }
+}
+
 DownloadResult TrackDownloader::DownloadTrack(const TrackData& track, const EPlatform& searchPlatform, const std::string& directory, const std::function<void(DownloadEvent)>& eventCallback)
 {
     DownloadResult result;
@@ -73,30 +115,20 @@ DownloadResult TrackDownloader::DownloadTrack(const TrackData& track, const EPla
         return result;
     }
 
-    // == Get cover art
-    Logger::Info(track.GetUniqueId() + ": Getting Cover Art");
-    SetProgress(eventCallback, track, 0.1, "Getting Cover Art...");
-
+    // == Start cover art download concurrently with search & audio download
+    Logger::Info(track.GetUniqueId() + ": Getting Cover Art (async)");
     std::filesystem::path imageFilePath = Paths::GetTrackImagePathNoExtension(track);
-    Image image;
-
-    std::filesystem::path existingImageFilePath = FileUtils::FindPathWithAnyExtension(imageFilePath.parent_path(), imageFilePath.filename());
-
-    if (!existingImageFilePath.empty()) {
-        image = ImageHandler::LoadImage(existingImageFilePath);
-    } else {
-        image = ImageHandler::DownloadImage(track.Album.ImageUrl);
-        if (image.Data != nullptr) {
-            std::filesystem::path imagePath = ImageHandler::SaveImage(imageFilePath, image);
-
-            if (!imagePath.empty() && eventCallback != nullptr) {
-                TrackCoverArtDownloadedEvent coverArtDownloadedEvent;
-                coverArtDownloadedEvent.TrackUniqueId = track.GetUniqueId();
-                coverArtDownloadedEvent.FilePath = imagePath;
-                eventCallback(coverArtDownloadedEvent);
-            }
+    std::future<Image> imageFuture = std::async(std::launch::async, [track, imageFilePath, eventCallback]() -> Image {
+        try {
+            return GetOrDownloadCoverArt(track, imageFilePath, eventCallback);
+        } catch (const std::exception& e) {
+            Logger::Warning(track.GetUniqueId() + ": Cover art fetch failed: " + std::string(e.what()));
+            return Image();
+        } catch (...) {
+            Logger::Warning(track.GetUniqueId() + ": Cover art fetch failed with unknown error");
+            return Image();
         }
-    }
+    });
 
     // == Get the song on the target platform
     SetProgress(eventCallback, track, 0.1, "Searching...");
@@ -158,6 +190,33 @@ DownloadResult TrackDownloader::DownloadTrack(const TrackData& track, const EPla
         downloadUrl = platformData->UpdateUrl(searchResult.Data);
     }
 
+    // == Start lyrics fetch concurrently with yt-dlp & FFmpeg processing
+    std::future<Lyrics> lyricsFuture;
+    bool fetchLyricsAsync = Config::GetLyrics;
+    if (fetchLyricsAsync) {
+        TrackData searchTrackCopy = searchResult.Data;
+        lyricsFuture = std::async(std::launch::async, [track, searchTrackCopy]() -> Lyrics {
+            try {
+                Lyrics found(ELyricsSource::Unknown);
+                // Try source platform
+                found = LyricsFinder::GetSourceLyrics(track);
+                // Try searched platform
+                if (found.Type == ELyricsType::None)
+                    found = LyricsFinder::GetSourceLyrics(searchTrackCopy);
+                // Try external platforms
+                if (found.Type == ELyricsType::None)
+                    found = LyricsFinder::GetBestLyrics(track);
+                return found;
+            } catch (const std::exception& e) {
+                Logger::Warning(track.GetUniqueId() + ": Lyrics fetch failed: " + std::string(e.what()));
+                return Lyrics(ELyricsSource::Unknown);
+            } catch (...) {
+                Logger::Warning(track.GetUniqueId() + ": Lyrics fetch failed with unknown error");
+                return Lyrics(ELyricsSource::Unknown);
+            }
+        });
+    }
+
     // Download
     Logger::Info(track.GetUniqueId() + ": Downloading");
     SetProgress(eventCallback, track, 0.3, "Downloading Track...");
@@ -174,8 +233,9 @@ DownloadResult TrackDownloader::DownloadTrack(const TrackData& track, const EPla
         return result;
     }
 
-    // Check if downloaded codec is different to the target, if so, convert it
-    Logger::Info(track.GetUniqueId() + ": Converting");
+    // == Single-pass FFmpeg processing (convert + normalise + bitrate)
+    Logger::Info(track.GetUniqueId() + ": Processing audio with FFmpeg");
+    SetProgress(eventCallback, track, 0.7, "Processing Audio...");
 
     std::string downloadedExt = tempDownloadPath.extension().string();
     std::unique_ptr<ICodec> downloadedCodec = CodecFactory::Create(downloadedExt);
@@ -184,77 +244,47 @@ DownloadResult TrackDownloader::DownloadTrack(const TrackData& track, const EPla
         return result;
     }
 
-    if (targetCodec->GetExtension() != downloadedCodec->GetExtension()) {
-        std::string ffmpegError;
-        tempDownloadPath = Ffmpeg::Convert(tempDownloadPath, targetCodec->GetExtension(), true, nullptr, &ffmpegError);
-        std::error_code convertEc;
-        if (tempDownloadPath.empty() || !std::filesystem::exists(tempDownloadPath, convertEc)) {
-            result.FailReason = ffmpegError.empty()
-                ? "Failed to convert track with FFmpeg (check Info > Updates to verify FFmpeg)"
-                : ("FFmpeg conversion failed: " + ffmpegError);
-            return result;
+    Ffmpeg::FfmpegProcessOptions ffmpegOptions;
+    ffmpegOptions.TargetExtension = targetCodec->GetExtension();
+    ffmpegOptions.NormaliseType = Config::NormaliseType;
+    ffmpegOptions.NormaliseLoudnessTargetLUFS = static_cast<float>(Config::NormaliseLoudnessTargetLUFS);
+    ffmpegOptions.NormalisePeakTargetDb = static_cast<float>(Config::NormalisePeakTargetDb);
+    ffmpegOptions.ManualBitrate = Config::ManualBitrate;
+    auto bitrateIt = Config::BitrateKbps.find(targetCodec->GetExtension());
+    ffmpegOptions.ManualBitrateKbps = (bitrateIt != Config::BitrateKbps.end() && bitrateIt->second > 0)
+        ? static_cast<unsigned int>(bitrateIt->second)
+        : 0u;
+    ffmpegOptions.DeleteOriginal = true;
+
+    std::string ffmpegError;
+    tempDownloadPath = Ffmpeg::ProcessAudio(tempDownloadPath, ffmpegOptions, [&](float progress) {
+        SetProgress(eventCallback, track, MathUtils::Lerp(0.7, 0.95, progress), "Processing Audio...");
+    }, &ffmpegError);
+    std::error_code convertEc;
+    if (tempDownloadPath.empty() || !std::filesystem::exists(tempDownloadPath, convertEc)) {
+        result.FailReason = ffmpegError.empty()
+            ? "Failed to process track with FFmpeg (check Info > Updates to verify FFmpeg)"
+            : ("FFmpeg processing failed: " + ffmpegError);
+        return result;
+    }
+
+    // == Collect parallel cover art & lyrics results
+    Image image;
+    if (imageFuture.valid()) {
+        try {
+            image = imageFuture.get();
+        } catch (...) {
+            image = Image();
         }
     }
 
-    // == Normalise
-    float progressStartPercentage = 0.7;
-    float progressEndPercentage = Config::GetLyrics ? 0.9 : 1.0;
-    float progressMiddlePercentage = progressStartPercentage + (progressEndPercentage - progressStartPercentage) / 2;
-
-    if (Config::NormaliseType != ENormaliseType::None) {
-        Logger::Info(track.GetUniqueId() + ": Normalising");
-        
-        SetProgress(eventCallback, track, progressStartPercentage, "Normalising Audio...");
-        float normaliseEndPercentage = Config::ManualBitrate ? progressMiddlePercentage : progressEndPercentage;
-        std::function<void(float)> progressCallback = [&](float progress) {
-            SetProgress(eventCallback, track, MathUtils::Lerp(progressStartPercentage, normaliseEndPercentage, progress), "Normalising Audio...");
-        };
-
-        bool normalised = false;
-        switch (Config::NormaliseType) {
-            case ENormaliseType::Loudness:
-                normalised = Ffmpeg::NormaliseLoudness(tempDownloadPath, Config::NormaliseLoudnessTargetLUFS, progressCallback);
-                break;
-            case ENormaliseType::Peak:
-                normalised = Ffmpeg::NormalisePeak(tempDownloadPath, Config::NormalisePeakTargetDb, progressCallback);
-                break;
-        }
-
-        if (!normalised)
-            Logger::Warning(track.GetUniqueId() + ": Failed to normalise");
-    }
-    
-    // == Set bitrate
-    if (Config::ManualBitrate) {
-        Logger::Info(track.GetUniqueId() + ": Setting bitrate");
-        
-        float bitrateStartPercentage = Config::NormaliseType != ENormaliseType::None ? progressMiddlePercentage : progressStartPercentage;
-        SetProgress(eventCallback, track, bitrateStartPercentage, "Setting Bitrate...");
-
-        bool bitrateSet = Ffmpeg::SetBitrate(tempDownloadPath, Config::BitrateKbps[targetCodec->GetExtension()], [&](float progress) {
-            SetProgress(eventCallback, track, MathUtils::Lerp(bitrateStartPercentage, progressEndPercentage, progress), "Setting Bitrate...");
-        });
-
-        if (!bitrateSet)
-            Logger::Warning(track.GetUniqueId() + ": Failed to set the bitrate");
-    }
-
-    // == Get lyrics
     Lyrics lyrics(ELyricsSource::Unknown);
-    if (Config::GetLyrics) {
-        Logger::Info(track.GetUniqueId() + ": Getting lyrics");
-        SetProgress(eventCallback, track, progressEndPercentage, "Getting Lyrics...");
-
-        // Try source platform
-        lyrics = LyricsFinder::GetSourceLyrics(track);
-
-        // Try searched platform
-        if (lyrics.Type == ELyricsType::None)
-            lyrics = LyricsFinder::GetSourceLyrics(searchResult.Data);
-
-        // Try external platforms
-        if (lyrics.Type == ELyricsType::None)
-            lyrics = LyricsFinder::GetBestLyrics(track);
+    if (fetchLyricsAsync && lyricsFuture.valid()) {
+        try {
+            lyrics = lyricsFuture.get();
+        } catch (...) {
+            lyrics = Lyrics(ELyricsSource::Unknown);
+        }
 
         // Create lyrics file
         if (Config::CreateLyricsFile && lyrics.Type != ELyricsType::None) {

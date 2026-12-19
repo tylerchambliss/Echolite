@@ -12,7 +12,7 @@ PlatformSearcherResult YoutubeSearcher::FindTrack(const TrackData& track, std::f
 
     // Remove symbols from query, can return random results otherwise
     // Cant do {S} in std regex so match all acsii symbols
-    std::regex symbolsRegex(R"([\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E])");
+    static const std::regex symbolsRegex(R"([\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E])");
     titleSearchTerm  = std::regex_replace(titleSearchTerm, symbolsRegex, "");
     artistSearchTerm = std::regex_replace(artistSearchTerm, symbolsRegex, "");
     albumSearchTerm  = std::regex_replace(albumSearchTerm, symbolsRegex, "");
@@ -30,52 +30,99 @@ PlatformSearcherResult YoutubeSearcher::FindTrack(const TrackData& track, std::f
     };
 
     float totalSearches = searchQueries.size() * 3;
+    auto finishWith = [&](const PlatformSearcherResult& res) {
+        if (progressCallback != nullptr)
+            progressCallback(1.0);
+        return res;
+    };
 
-    // Search for the song
+    // Search for the song, short-circuiting as soon as a high-confidence match is found
     std::vector<YoutubeSearchResult> searchResults;
-    for (int i = 0; i < searchQueries.size(); i++) {
+    PlatformSearcherResult bestResult;
+    for (int i = 0; i < static_cast<int>(searchQueries.size()); i++) {
+        if (NetworkRequest::IsShuttingDown())
+            return finishWith(bestResult);
+
         const std::string& query = searchQueries[i];
 
         ArrayUtils::ExtendVector(searchResults, _yt.Search(query, EYoutubeCategory::Songs, 4));
         if (progressCallback != nullptr)
             progressCallback(MathUtils::Lerp(0, 0.8, (i * 3 + 1) / totalSearches));
 
+        bestResult = GetClosestTrack(track, searchResults);
+        if (bestResult.Confidence >= HIGH_CONFIDENCE_THRESHOLD)
+            return finishWith(bestResult);
+
+        if (NetworkRequest::IsShuttingDown())
+            return finishWith(bestResult);
+
         ArrayUtils::ExtendVector(searchResults, _yt.Search(query, EYoutubeCategory::Videos, 4));
         if (progressCallback != nullptr)
             progressCallback(MathUtils::Lerp(0, 0.8, (i * 3 + 2) / totalSearches));
 
-        // Search through first album result
-        std::vector<YoutubeSearchResult> albumResults = _yt.Search(query, EYoutubeCategory::Albums, 1);
-        if (albumResults.size() == 0) continue;
+        bestResult = GetClosestTrack(track, searchResults);
+        if (bestResult.Confidence >= HIGH_CONFIDENCE_THRESHOLD)
+            return finishWith(bestResult);
 
-        AlbumTracks albumTracks = _yt.GetAlbum(albumResults[0].BrowseId);
-        for (TrackData track : albumTracks.Tracks) {
-            YoutubeSearchResult youtubeTrackResult;
-            youtubeTrackResult.Category = EYoutubeCategory::Songs;
-            if (!track.Description.empty()) {
-                // Video type is stored in the track description for albums
-                youtubeTrackResult.VideoType = track.Description;
-                track.Description = "";
+        if (NetworkRequest::IsShuttingDown())
+            return finishWith(bestResult);
+
+        // Search through first album result (cached across tracks in the same album)
+        std::vector<YoutubeSearchResult> albumResults = _yt.Search(query, EYoutubeCategory::Albums, 1);
+        if (!albumResults.empty() && !albumResults[0].BrowseId.empty()) {
+            const std::string& browseId = albumResults[0].BrowseId;
+            AlbumTracks albumTracks;
+            bool cacheHit = false;
+            {
+                std::lock_guard<std::mutex> lock(_albumCacheMutex);
+                auto it = _albumCache.find(browseId);
+                if (it != _albumCache.end()) {
+                    albumTracks = it->second;
+                    cacheHit = true;
+                }
             }
 
-            youtubeTrackResult.Data = track;
+            if (!cacheHit) {
+                albumTracks = _yt.GetAlbum(browseId);
+                if (!albumTracks.Tracks.empty()) {
+                    std::lock_guard<std::mutex> lock(_albumCacheMutex);
+                    if (_albumCache.size() >= MAX_ALBUM_CACHE_SIZE)
+                        _albumCache.clear();
+                    _albumCache.emplace(browseId, albumTracks);
+                }
+            }
 
-            searchResults.push_back(youtubeTrackResult);
+            for (TrackData albumTrack : albumTracks.Tracks) {
+                YoutubeSearchResult youtubeTrackResult;
+                youtubeTrackResult.Category = EYoutubeCategory::Songs;
+                if (!albumTrack.Description.empty()) {
+                    // Video type is stored in the track description for albums
+                    youtubeTrackResult.VideoType = albumTrack.Description;
+                    albumTrack.Description = "";
+                }
+
+                youtubeTrackResult.Data = albumTrack;
+
+                searchResults.push_back(youtubeTrackResult);
+            }
         }
 
         if (progressCallback != nullptr)
             progressCallback(MathUtils::Lerp(0, 0.8, (i * 3 + 3) / totalSearches));
+
+        bestResult = GetClosestTrack(track, searchResults);
+        if (bestResult.Confidence >= HIGH_CONFIDENCE_THRESHOLD ||
+            (i == 0 && bestResult.Confidence >= GOOD_CONFIDENCE_THRESHOLD)) {
+            return finishWith(bestResult);
+        }
     }
 
     if (progressCallback != nullptr)
         progressCallback(0.9);
 
     // Get the best result
-    PlatformSearcherResult result = GetClosestTrack(track, searchResults);
-    if (progressCallback != nullptr)
-        progressCallback(1.0);
-
-    return result;
+    bestResult = GetClosestTrack(track, searchResults);
+    return finishWith(bestResult);
 }
 
 // TODO: Normalise the score

@@ -68,6 +68,12 @@ UpdatesScreenGUI::UpdatesScreenGUI(QObject* parent) : QObject(parent)
     );
     (void)echoliteInfo;
 
+    connect(echoliteInfo, &DependencyInfo::UpdateAvailableChanged, this, &UpdatesScreenGUI::LatestAppVersionChanged);
+    connect(echoliteInfo, &DependencyInfo::CheckingForUpdatesChanged, this, [this, echoliteInfo]() {
+        if (!echoliteInfo->GetCheckingForUpdates())
+            emit LatestAppVersionChanged();
+    });
+
     CreateDependency(
         DependencyInfo::EDependency::Ffmpeg,
         "FFmpeg",
@@ -197,6 +203,11 @@ UpdatesScreenGUI::UpdatesScreenGUI(QObject* parent) : QObject(parent)
 QString UpdatesScreenGUI::GetPlatformInfo() const
 {
     return QString::fromStdString(VersionManager::GetRuntimePlatformInfo().InstallTypeLabel);
+}
+
+QString UpdatesScreenGUI::GetLatestAppVersion() const
+{
+    return QString::fromStdString(VersionManager::GetLatestVersion(false));
 }
 
 void UpdatesScreenGUI::SelectDependency(const DependencyInfo::EDependency& dependency)

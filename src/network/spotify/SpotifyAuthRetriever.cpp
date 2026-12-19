@@ -55,6 +55,13 @@ SpotifyAuth SpotifyAuthRetriever::GetAuth(const std::string& url)
         QEventLoop loop;
         QObject::connect(interceptor.get(), &SpotifyAuthInterceptor::ValuesRetrieved, &loop, &QEventLoop::quit, Qt::QueuedConnection);
         QObject::connect(mainApp, &QCoreApplication::aboutToQuit, &loop, &QEventLoop::quit);
+        QObject::connect(webPage.get(), &QWebEnginePage::loadFinished, &loop, [](bool ok) {
+            if (!ok)
+                Logger::Warning("Spotify auth WebEngine page failed to load");
+        });
+        QObject::connect(webPage.get(), &QWebEnginePage::renderProcessTerminated, &loop, [](QWebEnginePage::RenderProcessTerminationStatus status, int exitCode) {
+            Logger::Warning("Spotify auth WebEngine renderer terminated (status " + std::to_string(static_cast<int>(status)) + ", exit code " + std::to_string(exitCode) + ")");
+        });
         QTimer::singleShot(TIMEOUT_MS, &loop, &QEventLoop::quit);
 
         // Poll every 100ms so playlist cancellation or app shutdown quits WebEngine immediately
@@ -77,7 +84,7 @@ SpotifyAuth SpotifyAuthRetriever::GetAuth(const std::string& url)
         webProfile->setUrlRequestInterceptor(nullptr);
         {
             std::lock_guard<std::mutex> lock(state->Mutex);
-            state->FoundAll = interceptor->CopyValues(state->Auth.Authorization, state->Auth.ClientToken, state->MobileJsUrl);
+            state->FoundAll = interceptor->CopyValues(state->Auth.Authorization, state->Auth.ClientToken, state->MobileJsUrl, state->Auth.PlaylistQueryHash);
         }
 
         webPage.reset();
@@ -127,8 +134,36 @@ SpotifyAuth SpotifyAuthRetriever::GetAuth(const std::string& url)
         mobileJsUrl = state->MobileJsUrl;
     }
 
-    if (!foundAll || mobileJsUrl.empty()) {
-        Logger::Warning("Could not retrieve spotify auth");
+    if (auth.Authorization.empty() || auth.ClientToken.empty()) {
+        Logger::Warning("Could not retrieve spotify auth (hasAuth=" + std::to_string(!auth.Authorization.empty()) +
+            ", hasClientToken=" + std::to_string(!auth.ClientToken.empty()) +
+            ", hasMobileJs=" + std::to_string(!mobileJsUrl.empty()) +
+            ", hasHash=" + std::to_string(!auth.PlaylistQueryHash.empty()) +
+            ", foundAll=" + std::to_string(foundAll) + ")");
+        return SpotifyAuth();
+    }
+
+    if (!auth.PlaylistQueryHash.empty())
+        return auth;
+
+    // Fallback: if WebEngine didn't capture the mobile-web-player JS URL directly, scrape it from the HTML page
+    if (mobileJsUrl.empty()) {
+        NetworkRequest pageRequest;
+        pageRequest.Url = url;
+        pageRequest.SetHeader("User-Agent", USER_AGENT);
+        NetworkResponse pageResponse = pageRequest.Get();
+        if (pageResponse.CurlCode == CURLE_OK && !pageResponse.Body.empty()) {
+            std::smatch urlMatch;
+            static const std::regex jsUrlRegex(R"(https://open\.spotifycdn\.com/cdn/build/mobile-web-player/mobile-web-player\.[^"'\s<>]+\.js)");
+            if (std::regex_search(pageResponse.Body, urlMatch, jsUrlRegex))
+                mobileJsUrl = urlMatch[0];
+        } else {
+            Logger::Warning("Failed to fetch Spotify playlist HTML for mobile JS URL: " + pageResponse.GetErrorSummary());
+        }
+    }
+
+    if (mobileJsUrl.empty()) {
+        Logger::Warning("Could not retrieve spotify auth: mobile js URL was not found (hasAuth=1, hasClientToken=1, hasHash=0)");
         return SpotifyAuth();
     }
 
@@ -139,14 +174,15 @@ SpotifyAuth SpotifyAuthRetriever::GetAuth(const std::string& url)
 
     NetworkResponse mobileJsResponse = mobileJsRequest.Get();
     std::string mobileJs = mobileJsResponse.Body;
-    if (mobileJs.empty()) {
-        Logger::Warning("Could not retrieve spotify auth: mobile js response was empty");
+    if (mobileJsResponse.CurlCode != CURLE_OK || mobileJs.empty()) {
+        Logger::Warning("Could not retrieve spotify auth: mobile js request failed for " + mobileJsUrl + " (" + mobileJsResponse.GetErrorSummary() + ")");
         return SpotifyAuth();
     }
 
     std::smatch matches;
-    if (!std::regex_search(mobileJs, matches, std::regex(PLAYLIST_QUERY_REGEX))) {
-        Logger::Warning("Could not retrieve spotify auth: playlist query hash not found");
+    static const std::regex playlistQueryRegex(PLAYLIST_QUERY_REGEX);
+    if (!std::regex_search(mobileJs, matches, playlistQueryRegex)) {
+        Logger::Warning("Could not retrieve spotify auth: playlist query hash not found in " + mobileJsUrl);
         return SpotifyAuth();
     }
     auth.PlaylistQueryHash = matches[1];

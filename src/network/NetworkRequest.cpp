@@ -1,5 +1,32 @@
 #include "NetworkRequest.h"
 
+namespace
+{
+    struct ThreadCurlHandle
+    {
+        CURL* Handle = nullptr;
+        std::atomic<bool>* CleanedUpFlag = nullptr;
+
+        CURL* Acquire(std::atomic<bool>* cleanedUpFlag)
+        {
+            CleanedUpFlag = cleanedUpFlag;
+            if (Handle == nullptr)
+                Handle = curl_easy_init();
+            else
+                curl_easy_reset(Handle);
+            return Handle;
+        }
+
+        ~ThreadCurlHandle()
+        {
+            if (Handle != nullptr && (CleanedUpFlag == nullptr || !CleanedUpFlag->load())) {
+                curl_easy_cleanup(Handle);
+            }
+            Handle = nullptr;
+        }
+    };
+}
+
 void NetworkRequest::RequestShutdown()
 {
     _shuttingDown.store(true);
@@ -163,7 +190,8 @@ CURL* NetworkRequest::InitCurl(struct curl_slist*& outHeaders, TransferContext& 
     if (_globalHandler.GlobalInit != CURLcode::CURLE_OK)
         return nullptr;
 
-    CURL* curl = curl_easy_init();
+    thread_local ThreadCurlHandle tlsCurl;
+    CURL* curl = tlsCurl.Acquire(&_globalCleanedUp);
     if (curl == nullptr)
         return curl;
 
@@ -216,7 +244,7 @@ NetworkResponse NetworkRequest::SendRequest(CURL* curl)
 void NetworkRequest::CleanupCurl(CURL* curl, struct curl_slist* headers)
 {
     if (curl != nullptr)
-        curl_easy_cleanup(curl);
+        curl_easy_reset(curl);
     if (headers != nullptr)
         curl_slist_free_all(headers);
 }

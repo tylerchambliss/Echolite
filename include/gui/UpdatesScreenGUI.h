@@ -22,6 +22,7 @@ class UpdatesScreenGUI : public QObject
     Q_OBJECT
     Q_PROPERTY(DependencyInfo* selectedDependency READ GetSelectedDependency NOTIFY SelectedDependencyChanged)
     Q_PROPERTY(QString platformInfo READ GetPlatformInfo CONSTANT)
+    Q_PROPERTY(QString latestAppVersion READ GetLatestAppVersion NOTIFY LatestAppVersionChanged)
     SIMPLE_QPROPERTY(bool, allInstalled, AllInstalled, _allInstalled)
     SIMPLE_QPROPERTY(bool, anyUpdateAvailable, AnyUpdateAvailable, _anyUpdateAvailable)
     SIMPLE_QPROPERTY(bool, anyDependencyUpdateAvailable, AnyDependencyUpdateAvailable, _anyDependencyUpdateAvailable)
@@ -30,6 +31,7 @@ class UpdatesScreenGUI : public QObject
         explicit UpdatesScreenGUI(QObject* parent = 0);
 
         QString GetPlatformInfo() const;
+        QString GetLatestAppVersion() const;
 
         Q_INVOKABLE void SelectDependency(const DependencyInfo::EDependency& dependency);
 
@@ -53,6 +55,7 @@ class UpdatesScreenGUI : public QObject
         bool _anyDependencyUpdateAvailable = false;
     signals:
         void SelectedDependencyChanged();
+        void LatestAppVersionChanged();
 };
 
 #endif

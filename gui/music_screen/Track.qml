@@ -24,34 +24,42 @@ Rectangle {
 
             property string copyText: ""
 
-            footer: RowLayout {
-                height: 50
-                spacing: 10
+            footer: Item {
+                implicitHeight: 56
 
-                CustomButton {
-                    Layout.fillHeight: true
-                    text: "Copy Error"
-                    backgroundColour: "#6E5A7A"
-                    onClicked: _manager.music.CopyToClipboard(errDialog.copyText)
-                    Accessible.name: "Copy Error Details"
-                }
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    anchors.topMargin: 6
+                    anchors.bottomMargin: 10
+                    spacing: 10
 
-                CustomButton {
-                    Layout.fillHeight: true
-                    text: "Open Logs Folder"
-                    backgroundColour: "#6E5A7A"
-                    onClicked: _manager.music.OpenLogsFolder()
-                    Accessible.name: "Open Logs Folder"
-                }
+                    CustomButton {
+                        Layout.fillHeight: true
+                        text: "Copy Error"
+                        backgroundColour: "#6E5A7A"
+                        onClicked: _manager.music.CopyToClipboard(errDialog.copyText)
+                        Accessible.name: "Copy Error Details"
+                    }
 
-                Item { Layout.fillWidth: true }
+                    CustomButton {
+                        Layout.fillHeight: true
+                        text: "Open Logs Folder"
+                        backgroundColour: "#6E5A7A"
+                        onClicked: _manager.music.OpenLogsFolder()
+                        Accessible.name: "Open Logs Folder"
+                    }
 
-                CustomButton {
-                    Layout.fillHeight: true
-                    text: "OK"
-                    backgroundColour: "#A16583"
-                    onClicked: errDialog.accept()
-                    Accessible.name: "OK"
+                    Item { Layout.fillWidth: true }
+
+                    CustomButton {
+                        Layout.fillHeight: true
+                        text: "OK"
+                        backgroundColour: "#A16583"
+                        onClicked: errDialog.accept()
+                        Accessible.name: "OK"
+                    }
                 }
             }
         }

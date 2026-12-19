@@ -4,6 +4,7 @@
 #include "Logger.h"
 #include "Dependency.h"
 #include "FfmpegAudioDetails.h"
+#include "ENormaliseType.h"
 #include "ExternalProcess.h"
 #include "NetworkRequest.h"
 #include "GitHubAPI.h"
@@ -24,7 +25,20 @@ class Ffmpeg : public Dependency<Ffmpeg>
     friend class Dependency<Ffmpeg>;
 
     public:
+        struct FfmpegProcessOptions
+        {
+            EExtension TargetExtension = EExtension::MP3;
+            ENormaliseType NormaliseType = ENormaliseType::None;
+            float NormaliseLoudnessTargetLUFS = -14.0f;
+            float NormalisePeakTargetDb = -1.0f;
+            bool ManualBitrate = false;
+            unsigned int ManualBitrateKbps = 0;
+            bool DeleteOriginal = true;
+        };
+
         static FfmpegAudioDetails GetAudioDetails(const std::filesystem::path& filePath, const bool& getVolumeDetails = true);
+
+        static std::filesystem::path ProcessAudio(const std::filesystem::path& filePath, const FfmpegProcessOptions& options, std::function<void(float)> progressCallback = nullptr, std::string* errorOut = nullptr);
 
         static std::filesystem::path Convert(const std::filesystem::path& currentPath, const EExtension& newExtension, const bool& deleteOriginal = true, std::function<void(float)> progressCallback = nullptr, std::string* errorOut = nullptr);
 

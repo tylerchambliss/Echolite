@@ -114,6 +114,9 @@ ToggleButton {
         target: root.info
 
         function onUpdateError(error) {
+            if (!root.visible)
+                return
+
             const dialog = messageDialogComponent.createObject(root, {
                 title: "Failed To Update " + root.info.name,
                 text: error,
@@ -123,6 +126,9 @@ ToggleButton {
         }
 
         function onUpdateInfo(message) {
+            if (!root.visible)
+                return
+
             const dialog = messageDialogComponent.createObject(root, {
                 title: root.info.name + " Update",
                 text: message,
@@ -132,6 +138,9 @@ ToggleButton {
         }
 
         function onDownloadError(error) {
+            if (!root.visible)
+                return
+
             const dialog = messageDialogComponent.createObject(root, {
                 title: "Failed To Download " + root.info.name,
                 text: error,

@@ -409,10 +409,26 @@ Rectangle {
         }
     }
 
+    // App Update Popup
+    AppUpdatePopup {
+        id: appUpdatePopup
+        shown: (echoliteInfo && (echoliteInfo.updateAvailable || echoliteInfo.updating)) && !skippedForSession && !_manager.music.isDownloading && (parent ? parent.visible : false) && !missingDependenciesPopup.visible
+
+        radius: parent.radius
+
+        onShownChanged: {
+            if (shown)
+                return
+
+            if (!dependencyUpdatesPopup.shown && !addTracksPopup.shown)
+                downloadButton.forceActiveFocus()
+        }
+    }
+
     // Dependency Updates Popup
     DependencyUpdatesPopup {
         id: dependencyUpdatesPopup
-        shown: (_manager.info.updates.anyDependencyUpdateAvailable || isUpdatingAny) && !skippedForSession && !_manager.music.isDownloading && (parent ? parent.visible : false) && !missingDependenciesPopup.visible
+        shown: (_manager.info.updates.anyDependencyUpdateAvailable || isUpdatingAny) && !skippedForSession && !_manager.music.isDownloading && (parent ? parent.visible : false) && !missingDependenciesPopup.visible && !appUpdatePopup.visible
 
         radius: parent.radius
 
@@ -428,7 +444,7 @@ Rectangle {
     // Add Tracks Popup
     AddTracksPopup {
         id: addTracksPopup
-        shown: _manager.music.addTracksPopup.visible && (parent ? parent.visible : false) && !missingDependenciesPopup.visible && !dependencyUpdatesPopup.visible
+        shown: _manager.music.addTracksPopup.visible && (parent ? parent.visible : false) && !missingDependenciesPopup.visible && !appUpdatePopup.visible && !dependencyUpdatesPopup.visible
         
         radius: parent.radius
 

@@ -57,6 +57,12 @@ int main(int argc, char** argv)
     bool argsUsed = ArgumentParser::ParseBeforeGUI(argc, argv);
     if (argsUsed) return 0;
 
+#ifdef __APPLE__
+    // Ad-hoc signed macOS bundles can fail Chromium sandbox initialization in QtWebEngineProcess
+    if (qEnvironmentVariableIsEmpty("QTWEBENGINE_DISABLE_SANDBOX"))
+        qputenv("QTWEBENGINE_DISABLE_SANDBOX", "1");
+#endif
+
     QApplication app(argc, argv);
     app.setQuitOnLastWindowClosed(true);
     app.setWindowIcon(QIcon(":/icons/Icon.png"));
